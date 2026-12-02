@@ -29,6 +29,7 @@ from .routes import (
     dataset_admin,
     dataset_claim,
     backend_admin,
+    catalog as catalog_routes,
     dataset_create,
     dataset_export,
     dataset_snapshot,
@@ -140,6 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(dataset_export.router)
     app.include_router(delegation.router)
     app.include_router(audit_routes.router)
+    app.include_router(catalog_routes.router)
     app.include_router(named_queries.router)
     app.include_router(named_projections.router)
     app.include_router(named_rules.router)

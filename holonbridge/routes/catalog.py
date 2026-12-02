@@ -1,0 +1,223 @@
+"""Holon catalog routes: list, read and change which holons a dataset has and
+which graphs make up each one.
+
+Reads are open to any identified caller (v1 keeps read parity with the rest of
+the bridge; see plan decision D7). Every change goes through
+``acl.check_write`` against the catalog graph, which allows administrators and
+nobody else, whatever grants anyone holds -- so loosening who may create holons
+later is one function (:func:`_require_catalog_writer`), not a hunt through
+the routes.
+
+A change is made by the bridge, as the caller, to the ``catalog`` graph. It is
+audited as a mutation with that graph as its target.
+
+Nothing here writes data into a holon's graphs. A graph declared through these
+routes does not exist in the store until something is written to it (the
+catalog declares eagerly and the store materialises lazily); ``POST /holon``
+with ``holon`` and ``role`` is how content gets there.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Query, status
+from pydantic import BaseModel, Field
+
+from .. import audit
+from .. import holon_catalog as hc
+from ..acl import check_write
+from ..deps import AnimusDep, ClientDep, ConnDep
+from ..fuseki import FusekiError
+
+router = APIRouter(prefix="/catalog", tags=["catalog"])
+
+
+async def _require_catalog_writer(conn, client, animus) -> None:
+    """403 unless the caller may write the catalog graph (administrators)."""
+    if animus.person is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="unresolved identity")
+
+    async def query_fn(q: str) -> dict:
+        return await client.select(conn, q)
+
+    audit.annotate(graphs=[conn.catalog_graph])
+    decision = await check_write(
+        query_fn, conn.holons_graph, person=animus.person, target=conn.catalog_graph
+    )
+    audit.annotate(authorised_by=decision.matched_grant, authorised_reason=decision.reason)
+    if not decision.allowed:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=decision.reason)
+
+
+def _refused(exc: hc.CatalogError) -> HTTPException:
+    return HTTPException(exc.status, detail={"error": exc.code, "message": str(exc)})
+
+
+class CreateHolonRequest(BaseModel):
+    slug: str = Field(
+        ...,
+        description="Short name, 1-64 characters of lowercase letters, digits and single hyphens. Unique in this dataset.",
+    )
+    label: str | None = Field(default=None, description="Human-readable label.")
+    roles: list[str] = Field(
+        default_factory=lambda: list(hc.DEFAULT_ROLES),
+        description=(
+            "Roles to declare one graph for. Must include 'scene'. From "
+            f"{list(hc.HOLON_ROLES)}. Declaring a graph costs nothing: it "
+            "exists in the store only once something is written to it."
+        ),
+    )
+
+
+class AddGraphRequest(BaseModel):
+    role: str = Field(..., description=f"One of {list(hc.HOLON_ROLES)}.")
+
+
+class RetireGraphRequest(BaseModel):
+    graph: str = Field(..., description="IRI of a catalogued graph.")
+
+
+class AddReferenceRequest(BaseModel):
+    graph: str = Field(..., description="IRI of a graph this holon should see without owning it.")
+    role: str = Field(
+        ...,
+        description=f"The role to inherit it as; one of {list(hc.REFERENCE_ROLES)}.",
+    )
+    order: int | None = Field(
+        default=None,
+        ge=1,
+        description="Position among this holon's references; lower is higher precedence. Default: after the last.",
+    )
+
+
+@router.get("/holons")
+async def list_holons(conn: ConnDep, client: ClientDep, animus: AnimusDep) -> dict:
+    """Every catalogued holon in this dataset, and the implicit root a
+    dataset with no catalog resolves to."""
+    try:
+        holons = await hc.list_holons(client, conn)
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    return {
+        "dataset": conn.dataset,
+        "catalog_graph": conn.catalog_graph,
+        "count": len(holons),
+        "holons": [h.as_dict() for h in holons],
+        "implicit_root": hc.implicit_root(conn).as_dict(),
+    }
+
+
+@router.get("/holon/{holon:path}")
+async def get_holon_entry(holon: str, conn: ConnDep, client: ClientDep, animus: AnimusDep) -> dict:
+    """One catalogued holon, by IRI or slug, with its graphs and references.
+    Includes the read scope for each role, own graphs first."""
+    try:
+        entry = await hc.resolve(client, conn, holon)
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    if entry is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail={"error": "not_catalogued", "message": f"{holon!r} is not a catalogued holon"},
+        )
+    return _with_scope(entry)
+
+
+def _with_scope(entry: hc.HolonGraphs) -> dict:
+    roles = hc.HOLON_ROLES + ("ontology", "taxonomy")
+    scope = {
+        role: [{"graph": e.iri, "source": e.source} for e in entry.read_scope(role)]
+        for role in roles
+        if entry.read_scope(role)
+    }
+    return {**entry.as_dict(), "read_scope": scope}
+
+
+@router.post("/holon", status_code=status.HTTP_201_CREATED)
+async def create_entry(
+    body: CreateHolonRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
+) -> dict:
+    """Catalogue a new holon: mint its IRI and declare its graphs, in one
+    atomic write. Administrators only."""
+    await _require_catalog_writer(conn, client, animus)
+    try:
+        entry = await hc.create_entry(
+            client, conn, slug=body.slug, label=body.label, roles=body.roles
+        )
+    except hc.CatalogError as exc:
+        raise _refused(exc) from exc
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    return _with_scope(entry)
+
+
+@router.post("/holon/{holon:path}/graph", status_code=status.HTTP_201_CREATED)
+async def add_graph(
+    holon: str, body: AddGraphRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
+) -> dict:
+    """Declare one more graph for a role on a catalogued holon. Administrators only."""
+    await _require_catalog_writer(conn, client, animus)
+    try:
+        iri = await hc.add_graph(client, conn, holon, body.role)
+    except hc.CatalogError as exc:
+        raise _refused(exc) from exc
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    return {"holon": holon, "role": body.role, "graph": iri}
+
+
+@router.post("/graph/retire")
+async def retire_graph(
+    body: RetireGraphRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
+) -> dict:
+    """Retire a catalogued graph: it leaves every read scope but stays owned,
+    and its data is untouched. Administrators only."""
+    await _require_catalog_writer(conn, client, animus)
+    try:
+        await hc.retire_graph(client, conn, body.graph)
+    except hc.CatalogError as exc:
+        raise _refused(exc) from exc
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    return {"graph": body.graph, "status": hc.RETIRED}
+
+
+@router.post("/holon/{holon:path}/reference", status_code=status.HTTP_201_CREATED)
+async def add_reference(
+    holon: str, body: AddReferenceRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
+) -> dict:
+    """Let a holon see a graph it does not own, as a given role. Administrators only."""
+    await _require_catalog_writer(conn, client, animus)
+    try:
+        ref = await hc.add_reference(
+            client, conn, holon, body.graph, body.role, order=body.order
+        )
+    except hc.CatalogError as exc:
+        raise _refused(exc) from exc
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    return {
+        "holon": holon,
+        "reference": ref.iri,
+        "graph": ref.graph,
+        "role": ref.role,
+        "order": ref.order,
+    }
+
+
+@router.delete("/holon/{holon:path}/reference")
+async def remove_reference(
+    holon: str,
+    conn: ConnDep,
+    client: ClientDep,
+    animus: AnimusDep,
+    reference: str = Query(..., description="The reference's IRI, from the holon's entry."),
+) -> dict:
+    """Remove one reference from a holon. Administrators only."""
+    await _require_catalog_writer(conn, client, animus)
+    try:
+        await hc.remove_reference(client, conn, holon, reference)
+    except hc.CatalogError as exc:
+        raise _refused(exc) from exc
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    return {"holon": holon, "removed": reference}

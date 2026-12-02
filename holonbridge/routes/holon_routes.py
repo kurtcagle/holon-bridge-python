@@ -28,6 +28,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .. import delegation as dg
+from .. import holon_catalog as hc
 from .. import sequence as sequence_mod
 from .. import shacl as shacl_mod
 from ..databook import DataBook
@@ -202,6 +203,19 @@ class CreateHolonRequest(BaseModel):
             "two must be present."
         ),
     )
+    holon: str | None = Field(
+        default=None,
+        description=(
+            "A catalogued holon (IRI or slug) to write into. With ``role`` the "
+            "target is the holon's first active graph for that role; with "
+            "``graph_iri`` (or the DataBook's graph.named_graph) that graph must "
+            "be one the holon owns. Never falls back to a dataset-wide graph."
+        ),
+    )
+    role: str | None = Field(
+        default=None,
+        description="With ``holon``: shape, scene, event, fluent, named-query or reactor.",
+    )
     shapes_graph: str | None = None
     mode: str = Field(default="merge", pattern="^(merge|replace)$")
     force_shrink: bool = Field(
@@ -234,6 +248,15 @@ async def create_holon(
     neither is present -- deliberately no default graph, unlike
     create_message, because a holon with no declared home is very likely
     a mistake rather than an intentional choice.
+
+    CHANGED 2026-12-02: ``holon`` (and optionally ``role``) name a catalogued
+    holon to write into. ``role`` alone picks the holon's first active graph
+    for that role and takes precedence over the DataBook's own
+    graph.named_graph; ``graph_iri`` or that frontmatter must otherwise be a
+    graph the holon owns. A holon that is not catalogued is a 404, and a
+    write that cannot be placed in the holon is refused rather than
+    redirected to a dataset-wide graph. The ACL, SHACL and write path after
+    this point are unchanged. Without ``holon`` nothing here changes.
     """
     try:
         book = DataBook.parse(body.databook)
@@ -260,7 +283,30 @@ async def create_holon(
             except TurtleSyntaxError as exc:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    graph_iri = body.graph_iri or book.named_graph
+    graph_iri = body.graph_iri or (None if body.role else book.named_graph)
+    if body.role and not body.holon:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, detail="role needs a holon to be a role of"
+        )
+    if body.holon:
+        try:
+            entry = await hc.resolve(client, conn, body.holon)
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+        if entry is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail={
+                    "error": "not_catalogued",
+                    "message": f"{body.holon!r} is not a catalogued holon",
+                },
+            )
+        try:
+            graph_iri = hc.pick_write_graph(entry, role=body.role, graph=graph_iri)
+        except hc.CatalogError as exc:
+            raise HTTPException(
+                exc.status, detail={"error": exc.code, "message": str(exc)}
+            ) from exc
     if not graph_iri:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
