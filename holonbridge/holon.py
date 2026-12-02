@@ -300,31 +300,45 @@ def _as_of_query_in_graphs(
     triple by triple (each in any of the scene graphs), so a holon whose scene
     spans several graphs can keep a fluent's type in a different graph from
     the link that attaches it."""
+    # Built piece by piece rather than as nested f-strings, which only parse on 3.12+.
+    structure = in_graphs(graphs.state, f"<{holon_iri}> ?p ?o .", "gst")
+    declares = in_graphs(graphs.state, f"<{holon_iri}> ?anyPred ?fluent .", "gs1")
+    is_fluent = in_graphs(graphs.state, "?fluent a holon:Fluent .", "gs2")
+    assertion_known = known_by("?assertion", "?insertedAt")
+    assertion_body = (
+        "?assertion hevt:forFluent ?fluent ;\n"
+        "                 hevt:hasValue ?value ;\n"
+        "                 hevt:assertedDateTime ?assertedAt .\n"
+        f'      FILTER (?assertedAt <= "{observed_at}"^^xsd:dateTime)\n'
+        f"      {assertion_known}\n"
+        "      FILTER NOT EXISTS {\n"
+        "        ?assertion hevt:invalidatedAt ?invalidatedAt .\n"
+        f'        FILTER (?invalidatedAt <= "{inserted}"^^xsd:dateTime)\n'
+        "      }"
+    )
+    assertion = in_graphs(graphs.fluent, assertion_body, "gf")
+    later_known = known_by("?later", "?laterInsertedAt")
+    later_body = (
+        "?later hevt:forFluent ?fluent ;\n"
+        "               hevt:assertedDateTime ?laterAt .\n"
+        f'        FILTER (?laterAt <= "{observed_at}"^^xsd:dateTime && ?laterAt > ?assertedAt)\n'
+        f"        {later_known}"
+    )
+    later = in_graphs(graphs.fluent, later_body, "gl")
     return f"""{_PREFIXES}
 CONSTRUCT {{
   <{holon_iri}> ?p ?o .
   ?fluent holon:currentValue ?value .
 }}
 WHERE {{
-  {{ {in_graphs(graphs.state, f"<{holon_iri}> ?p ?o .", "gst")} }}
+  {{ {structure} }}
   UNION
   {{
-    {in_graphs(graphs.state, f"<{holon_iri}> ?anyPred ?fluent .", "gs1")}
-    {in_graphs(graphs.state, "?fluent a holon:Fluent .", "gs2")}
-    {in_graphs(graphs.fluent, f"""?assertion hevt:forFluent ?fluent ;
-                 hevt:hasValue ?value ;
-                 hevt:assertedDateTime ?assertedAt .
-      FILTER (?assertedAt <= "{observed_at}"^^xsd:dateTime)
-      {known_by("?assertion", "?insertedAt")}
-      FILTER NOT EXISTS {{
-        ?assertion hevt:invalidatedAt ?invalidatedAt .
-        FILTER (?invalidatedAt <= "{inserted}"^^xsd:dateTime)
-      }}""", "gf")}
+    {declares}
+    {is_fluent}
+    {assertion}
     FILTER NOT EXISTS {{
-      {in_graphs(graphs.fluent, f"""?later hevt:forFluent ?fluent ;
-               hevt:assertedDateTime ?laterAt .
-        FILTER (?laterAt <= "{observed_at}"^^xsd:dateTime && ?laterAt > ?assertedAt)
-        {known_by("?later", "?laterInsertedAt")}""", "gl")}
+      {later}
     }}
   }}
 }}"""
