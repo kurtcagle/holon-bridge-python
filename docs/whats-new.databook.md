@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.39
+version: 1.0.40
 created: 2026-09-27
-updated: 2026-11-17
+updated: 2026-12-02
 author:
   - name: Kurt Cagle
     iri: https://holongraph.com/people/kurt-cagle
@@ -45,6 +45,20 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-02 (a dataset can carry a holon catalog)
+
+- **A new `catalog` graph declares catalogued holons and the graphs each one owns.** A holon can
+  own any number of top-level named graphs per role (shape, scene, event, fluent, named-query,
+  reactor) and can reference graphs it does not own through explicit, ordered edges, so
+  inheritance is declared rather than implied. Holon IRIs are `urn:holon:{slug}-{uuid4}`; graph
+  IRIs are `{holon}:g:{role}:{n}` with no dataset or bank segment, and ownership is read from the
+  catalog, never parsed from an IRI. This is the foundation only: nothing routes through it yet.
+  A dataset with no catalog resolves to an implicit root holon on today's dataset-wide graphs, so
+  behaviour is unchanged. The catalog graph is writable only by administrators. New datasets get
+  `shapes/catalog.ttl`, which targets `holon:CatalogEntry` so it never touches an ordinary
+  `holon:Holon`. Design and phases: `docs/architecture/holon-catalog-plan.databook.md`.
+  [PR #114](https://github.com/kurtcagle/holon-bridge-python/pull/114)
 
 ### 2026-11-17 (an ingested DataBook leaves a receipt the graph can react to)
 
@@ -918,6 +932,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-02-a a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "A dataset can carry a holon catalog: per-holon graph sets with explicit inheritance" ;
+    dcterms:description "New graph role catalog (urn:{dataset}:catalog) declares holon:CatalogEntry resources, each owning any number of graphs per role (shape, scene, event, fluent, named-query, reactor) via holon:hasShapeGraph and its siblings, plus ordered holon:references edges to graphs it does not own. Conn.holon_graph mints urn:holon:{slug}-{uuid}:g:{role}:{n}, with no dataset or bank segment; ordinals are never reused and ownership is never parsed from an IRI. holon_catalog.py loads the catalog through RegistryCache and offers resolve, owner_of, list_holons, create_entry (one SPARQL Update), add_graph, retire_graph, add_reference and remove_reference under the write lock; graphs are declared eagerly and materialised lazily. A dataset with no catalog resolves to an implicit root holon on the dataset-wide graphs, with fluent sharing the events graph. shapes/catalog.ttl is bundled into new datasets and targets holon:CatalogEntry, not holon:Holon. The catalog graph is writable only by administrators; an explicit grantsWrite or grantsReplace does not open it. Nothing else calls the catalog yet; routes, MCP tools, holon-level grants and the read path are later phases. Slug uniqueness and reference cycles are enforced in Python, not SHACL. Tested on stubs and rdflib, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/114> .
 
 hb:release-2026-11-17-e a hb:ReleaseNote ;
     dcterms:date "2026-11-17"^^xsd:date ;
