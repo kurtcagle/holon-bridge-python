@@ -73,6 +73,31 @@ class CreateHolonRequest(BaseModel):
     )
 
 
+class AdoptRequest(BaseModel):
+    slug: str = Field(..., description="Short name, as for create. Unique in this dataset.")
+    label: str | None = Field(default=None, description="Human-readable label.")
+    roles: list[str] | None = Field(
+        default=None,
+        description=(
+            "Which of the dataset's own content graphs to adopt, by role (scene, event, fluent, "
+            "shape, named-query, reactor). Default: all of them, so the holon is the implicit "
+            "root made explicit. Must include 'scene'. Event and fluent share the events graph."
+        ),
+    )
+    graphs: dict[str, list[str]] | None = Field(
+        default=None,
+        description=(
+            "role -> existing graph IRIs to own instead of the dataset's own graph for that "
+            "role (or in addition to the roles listed). Refused if another holon owns one, or "
+            "if it is a bridge system graph."
+        ),
+    )
+    restricted: bool = Field(
+        default=False,
+        description="Adopt as read-restricted. This gates the adopted graphs for everyone but administrators, readers named by holon:grantsRead and read-delegation holders.",
+    )
+
+
 class ReadAccessRequest(BaseModel):
     restricted: bool = Field(
         ...,
@@ -188,6 +213,38 @@ async def create_entry(
         raise _refused(exc) from exc
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    return _with_scope(entry)
+
+
+@router.post("/adopt", status_code=status.HTTP_201_CREATED)
+async def adopt_entry(
+    body: AdoptRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
+) -> dict:
+    """Catalogue a holon over graphs the dataset already has, so no data moves.
+    Administrators only.
+
+    With no ``graphs`` the holon owns the dataset's own scene, events, shapes,
+    named-query and trigger graphs: the implicit root made explicit, with a minted
+    identity. That gives it a name to scope queries, restrict reads, export and
+    ``extract`` from. Existing subjects are not changed; see the plan for what
+    adoption does not do.
+    """
+    await _require_catalog_writer(conn, client, animus)
+    try:
+        entry = await hc.adopt_entry(
+            client,
+            conn,
+            slug=body.slug,
+            label=body.label,
+            roles=body.roles,
+            graphs=body.graphs,
+            restricted=body.restricted,
+        )
+    except hc.CatalogError as exc:
+        raise _refused(exc) from exc
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    audit.annotate(graphs=[conn.catalog_graph, *entry.scope_graphs()])
     return _with_scope(entry)
 
 

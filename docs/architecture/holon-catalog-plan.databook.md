@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.7.0
+version: 0.8.0
 created: 2026-12-01
 updated: 2026-12-02
 author:
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phases-1-5-8-implemented
+status: phases-1-5-7-8-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -442,12 +442,40 @@ declaring a `hasNamedQueryGraph`. Lookup becomes holon first, then dataset
 `portal.py`, `toolset.py`). Trigger sweeps iterate catalog entries with a
 reactor graph. Decide after Phases 1 to 5 have seen real use.
 
-### Phase 7 — Adoption and compatibility (S)
+### Phase 7 — Adoption and compatibility (S) — implemented
 
-- `POST /catalog/adopt` writes an explicit catalog entry for a dataset's existing
-  graphs (for example `ds:chloe`), so no data move is needed.
-- A "what's new" entry in `docs/whats-new.databook.md` per merged PR, and the
-  architecture DataBook from Phase 0.
+`POST /catalog/adopt` (administrators; MCP `adopt_catalog_holon`) writes one catalog entry
+over graphs a dataset already has, in one atomic write, so no data moves
+(`hc.adopt_entry`; `entry_insert` takes explicit graph IRIs for it). With no body beyond a
+slug the holon owns the dataset's scene, events (for both `event` and `fluent`, the legacy
+shape), shape, named-query and trigger graphs: the implicit root made explicit, with a
+minted `urn:holon:{slug}-{uuid}`. `roles` limits which of those are adopted (`scene` is
+required); `graphs` (role to IRIs) replaces the default for a role or adds one;
+`restricted` adopts read-gated.
+
+What adoption gives a dataset: a name and identity for its content, so queries can be
+scoped to it, its graphs read-restricted, exported, and subordinate holons extracted from it
+(adopt, then `extract`, is the migration path off a dataset-wide layout, one subject set at a
+time). A dataset that never adopts anything behaves as before.
+
+Refused: a graph another holon owns (409 `graph_owned`, naming the owner), a bridge system
+graph (400 `system_graph`: the registries, holons, catalog, ontology, taxonomy and audit
+graphs; reference the ontology and taxonomy instead), an unusable IRI, more than 50 graphs,
+a taken slug.
+
+Known limits:
+
+- **Fluents declared in the holons graph.** A legacy fluent's declaration is read from the
+  dataset holons graph, which no holon may own, so writing that fluent through the adopted
+  holon fails ("no holon:fluentOperationMode declared") until the declaration is copied into
+  an adopted scene graph. Legacy writes (no `holon`) are unaffected. This is pinned by a
+  test, not fixed.
+- Existing subjects are not rewritten and are not made parts of the adopted holon, so
+  `get_holon` on the adopted holon shows only what is asserted about its own IRI.
+- There is no un-adopt; a holon cannot yet be removed from the catalog.
+- `restricted` on a whole dataset gates everything it owns for all but administrators and
+  named readers, which is rarely what a first adoption wants.
+- The architecture DataBook is the Phase 0 document; each merged PR has its `whats-new` entry.
 
 ### Phase 8 — Extract a subordinate holon (M) — implemented
 
@@ -469,6 +497,9 @@ and the child lists its parts.
   subject the parent's own scene graphs do not describe (404, named in the message), a
   blank-node object in a moved triple (409 `blank_node_objects`), and ledger entries to
   move when the new holon declares no `fluent` role (409 `no_graph_for_role`).
+- Moved subjects are reached through the new holon: `get_holon` on it lists them as parts
+  (tested), and a query scoped to it reads their triples. `get_holon` on a moved subject's
+  own IRI reads the dataset root and no longer finds it.
 - Not done, by design: renaming subjects; moving event, shape, named-query or reactor graphs
   or `hevt:Transaction` records (they stay with the parent); firing fluent triggers; consulting
   lifecycle; leaving a portal behind (a follow-up if wanted); moving triples only reachable
@@ -485,7 +516,8 @@ and the child lists its parts.
 4. Phase 4 (done).
 5. Phase 5 (done).
 6. Phase 8 (done).
-7. Phase 7 (adopt route and documentation), then Phase 6 last.
+7. Phase 7 (done).
+8. Phase 6 last, if the first five phases see real use.
 
 Each PR carries its own tests and its `whats-new` entry, and leaves a
 catalog-less dataset unchanged.

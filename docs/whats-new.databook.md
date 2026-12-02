@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.46
+version: 1.0.47
 created: 2026-09-27
 updated: 2026-12-02
 author:
@@ -45,6 +45,22 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-02 (an existing dataset can be adopted as a catalogued holon)
+
+- **`POST /catalog/adopt`** (administrators; MCP `adopt_catalog_holon`) catalogues a holon over graphs
+  the dataset already has, in one write, with no data moved. With only a `slug` the holon owns the
+  dataset's own scene, events, shape, named-query and trigger graphs (`event` and `fluent` share the
+  events graph, as they do today). `roles` narrows that, `graphs` replaces or adds graphs for a role,
+  and `restricted` adopts read-gated.
+- **Why:** an adopted dataset can have queries scoped to it, reads restricted, an export of its own
+  graphs, and subordinate holons pulled out of it with `extract`.
+- **Refused:** a graph another holon owns (409, names the owner) and a bridge system graph (400: the
+  registries, holons, catalog, ontology, taxonomy and audit graphs).
+- **Not yet, and one thing to know:** a fluent declared only in the dataset holons graph cannot be
+  written through the adopted holon, because that graph is a system graph no holon may own; copy the
+  declaration into an adopted scene graph first. Legacy writes are unchanged. Existing subjects are
+  not made parts of the adopted holon, and there is no un-adopt.
 
 ### 2026-12-02 (a subordinate holon can be extracted from a catalogued one)
 
@@ -1041,6 +1057,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-02-h a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "An existing dataset can be adopted as a catalogued holon" ;
+    dcterms:description "POST /catalog/adopt and MCP adopt_catalog_holon (administrators only) call holon_catalog.adopt_entry, which writes one catalog entry over graphs that already exist in a single INSERT DATA (entry_insert now takes explicit graph IRIs). With no graphs the holon owns the dataset's scene, events (for event and fluent), shacl, named-queries and named-triggers graphs, the implicit root made explicit under a minted urn:holon:{slug}-{uuid}; roles narrows this (scene required), graphs replaces or adds a role's graphs, restricted adopts with holon:readAccess holon:Restricted. Refused: a graph another holon owns (409 graph_owned), a bridge system graph (400 system_graph: holons, catalog, ontology, taxonomy, registries and the audit graphs), an unusable IRI, more than 50 graphs, a taken slug. Adopt then extract is the migration path from a dataset-wide layout. Known limits: a fluent declared only in the dataset holons graph is not writable through the adopted holon until its declaration is copied into an adopted scene graph (pinned by a test; legacy writes unchanged), existing subjects are not made parts of the adopted holon, no un-adopt. Tested on rdflib with a non-union default graph, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-02-g a hb:ReleaseNote ;
     dcterms:date "2026-12-02"^^xsd:date ;
