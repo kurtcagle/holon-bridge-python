@@ -94,6 +94,18 @@ and replaced independently of the ontology. Like the ontology, the taxonomy
 is read-only context -- merged into a scratch copy, never written to -- and
 is chosen by the dataset, never by a request. A dataset with no taxonomy
 graph is unaffected (``ADD SILENT`` of an absent graph is a no-op).
+
+CHANGED 2026-12-02: added the ``catalog`` graph role and ``holon_graph``. The
+holon catalog (see holonbridge/holon_catalog.py) declares holons and the
+top-level named graphs that make up each one's content, several per role.
+``catalog`` is a dataset-level role like ``audit``: unscoped (never persona-
+scoped, because the persona overlay suppresses a lower-ranked graph's triples
+per predicate, which would silently hide a holon's graph pointers) and writable
+by administrators and the bridge only. ``holon_graph`` is the only place a
+holon's own graph IRIs are minted. They derive from the holon IRI and carry no
+dataset or bank segment, so a holon's graphs survive a rename or a move between
+datasets, and the bank-scoping opt-in cannot orphan them. Nothing parses
+ownership back out of such an IRI: the catalog is the source of truth.
 """
 
 from __future__ import annotations
@@ -108,6 +120,7 @@ DATASET_OVERRIDE_HEADER: Final = "x-dataset-override"
 #: Canonical per-dataset graph roles.
 GRAPH_ROLES: Final = (
     "holons",
+    "catalog",
     "ontology",
     "events",
     "scene",
@@ -131,6 +144,15 @@ GRAPH_ROLES: Final = (
     "sequences",
     "meta",
 )
+
+#: Roles a holon's own graphs can play. Singular, unlike the dataset-wide roles
+#: above, because a holon may own several graphs per role. ``fluent`` is state
+#: history; for a holon whose history still lives in the events graph it
+#: resolves to the same graph as ``event`` (see holon_catalog.LEGACY_ROLE).
+HOLON_ROLES: Final = ("shape", "scene", "event", "fluent", "named-query", "reactor")
+
+#: Prefix of every catalogued holon's IRI: ``urn:holon:{slug}-{uuid}``.
+HOLON_IRI_PREFIX: Final = "urn:holon:"
 
 _IRI_UNSAFE: Final = "<> \"{}|^`"
 
@@ -219,6 +241,28 @@ class Conn:
         singular = role[:-1] if role.endswith("s") else role
         return f"{self._prefix()}:{singular}:{key}"
 
+    def holon_graph(self, holon_iri: str, role: str, ordinal: int) -> str:
+        """The IRI of a catalogued holon's ``ordinal``-th graph for ``role``:
+        ``{holon_iri}:g:{role}:{ordinal}``.
+
+        Deliberately independent of this dataset and bank -- see the module
+        docstring -- so it is a method here only to keep every graph IRI minted
+        in one place. ``holon_iri`` must be a catalogued-holon IRI
+        (``urn:holon:...``), ``role`` one of ``HOLON_ROLES``, ``ordinal`` a
+        positive integer (ordinals are never reused, even after a graph is
+        retired). The result is never parsed back: ownership comes from the
+        catalog.
+        """
+        if role not in HOLON_ROLES:
+            raise ValueError(
+                f"unknown holon graph role {role!r}; expected one of {', '.join(HOLON_ROLES)}"
+            )
+        if not holon_iri.startswith(HOLON_IRI_PREFIX) or any(ch in holon_iri for ch in _IRI_UNSAFE):
+            raise ValueError(f"{holon_iri!r} is not a catalogued holon IRI")
+        if isinstance(ordinal, bool) or not isinstance(ordinal, int) or ordinal < 1:
+            raise ValueError(f"ordinal must be a positive integer, got {ordinal!r}")
+        return f"{holon_iri}:g:{role}:{ordinal}"
+
     def persona_user_graph(self, persona: str, role: str, user: str) -> str:
         """Graph IRI for one persona's per-(role, user) scope:
         ``urn:{dataset}:persona:{persona}:user:{user}:{role}``.
@@ -302,6 +346,19 @@ class Conn:
     @property
     def holons_graph(self) -> str:
         return self.graph("holons")
+
+    @property
+    def catalog_graph(self) -> str:
+        """The holon catalog: which holons exist and which graphs each owns or
+        references. Unscoped; writable by administrators and the bridge only."""
+        return self.graph("catalog")
+
+    @property
+    def implicit_root_holon(self) -> str:
+        """The holon a dataset with no catalog entries is treated as: one
+        holon whose graphs are today's dataset-wide ones. Never written to the
+        catalog; a name for "everything not catalogued"."""
+        return f"{self._prefix()}:holon:root"
 
     @property
     def ontology_graph(self) -> str:

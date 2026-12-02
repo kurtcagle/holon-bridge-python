@@ -1,0 +1,351 @@
+---
+id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
+title: "Holon Catalog — Implementation Plan for holon-bridge-python"
+type: databook
+version: 0.2.0
+created: 2026-12-01
+updated: 2026-12-02
+author:
+  - name: Kurt Cagle
+    role: orchestrator
+  - name: Claude Sonnet 5.5
+    role: transformer
+description: >
+  Plan for adding a holon catalog to holon-bridge-python: per-holon graph sets
+  (several top-level named graphs per role), explicit inheritance from shared
+  graphs, bridge-minted holon identity, and holon-level configuration defaults.
+  Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
+  Navigator, admin screens) and Core-spec wording are out of scope.
+status: phase-1-implemented
+---
+
+# Holon Catalog — Implementation Plan
+
+## 1. What is being built
+
+A **holon catalog**: one unscoped graph per dataset that declares each
+catalogued holon and the top-level named graphs that make up its content.
+
+- A holon owns *N* graphs per role (shape, scene, event, named-query, reactor).
+- A holon may **reference** graphs it does not own (ontology, taxonomy, a
+  parent's shapes) through explicit, ordered edges. Nothing is inherited
+  implicitly.
+- The bridge mints identity (`slug` + GUID). Graph IRIs derive from the holon
+  IRI and carry no dataset or bank segment.
+- A holon can carry its own configuration defaults ("home" configuration).
+- A dataset with no catalog behaves exactly as it does today.
+
+Terminology: **catalog**, never "registry" (that word is reserved for the Core
+sense, an agreed entity graph in scope for a holarchy).
+
+## 2. What the code looks like today
+
+| Area | Finding | Consequence |
+|---|---|---|
+| `conn.py` | `GRAPH_ROLES` holds 23 dataset-wide roles. `graph(role)` is the single place IRIs are built; `scoped()` (role + key) and `persona_user_graph()` already give two finer levels. | Add a fourth level here, nowhere else. |
+| Call sites | About 60 modules use the role accessors. Heaviest: `routes/identity_admin.py` (32), `lifecycle.py` (14), `routes/agents.py` (13), `holon.py` (13), `routes/lifecycle.py` (12), `routes/delegation.py` (12), `triggers.py` (11), `fluent.py` (11). | Most of these are dataset-level concerns (identity, agents, delegation, audit) and stay untouched. Only the holon-content roles move. |
+| `holon.py` | `get_holon` takes a resolved `scope: list[ScopedGraph]`, but `as_of_query`, `_list_mode_fluents` and `_boundary_shapes` hard-code `conn.holons_graph`, `conn.graph("events")`, `conn.ontology_graph`, `conn.shapes_graph`. | The scope list is the insertion point. The three hard-coded queries take graph lists. |
+| `persona_scope.py` | `resolve_scope_graphs` returns a rank-ordered list (user-private, persona-public, ground truth) for `holons` and `scene` only. `build_state_query` suppresses a lower-ranked triple when a higher-ranked graph asserts the same predicate. | Generalises naturally to own-graphs then referenced-graphs. The per-predicate suppression is also why the catalog must **not** live in a persona-scoped role. |
+| `acl.py` | Grants are graph-level triples in the `holons` graph (`<graph> holon:grantsWrite <person>`, `grantsReplace`). `check_read` gates only persona graphs; any non-persona graph is treated as ground truth and is always readable. Ownership of a private space is parsed from the IRI (`private_space_owner`, `persona_for_graph`, `is_scratch_graph`). The audit graph is a special case (`audit.is_audit_graph`, derived from the holons graph IRI). | Holon ownership must come from a catalog lookup, not IRI parsing. The audit graph shows the pattern for a bridge-written-only graph and for deriving a sibling graph IRI without changing 23 call sites. |
+| `ingest.write_turtle_to_graph` | ACL check, structural check, SHACL (defaults to `conn.shapes_graph`), write, all under `write_lock.for_conn(conn)`. | Default shapes resolve through the owner. The lock key needs a finer variant. |
+| `write_lock.py` | The docstring says "per-target", but the key is `(base_url, dataset)`. | A holon-scoped lock key shrinks the collision domain. |
+| Fluent path | `fluent.py`, `fluent_transaction.py` and `routes/fluent.py` hard-wire `events`, `scene` and `sequences` (ACL is checked over all three) and read shapes from `conn.shapes_graph`. Fluent history lives in the events graph as `hevt:StateAssertion`; current values in `scene`. | There is no separate fluent graph today. See decision D8. |
+| `shacl.py` | Context validation merges `ontology` and `taxonomy` into a scratch copy (`validation_context_graphs`). Graph-crossing `sh:SPARQLConstraint`s are rejected loudly. | Reuse the merge mechanism for referenced graphs. Keep the rejection. |
+| `snapshot.py`, `export.py` | `named_graphs()` enumerates every graph in the dataset. | Holon export and snapshot need a catalog-driven filter. |
+| `create_holon` (`POST /holon`) | A DataBook push into a caller-named graph. It does not mint identity. | Catalog creation is a new operation. `POST /holon` keeps working and gains role-based target resolution. |
+| `cache.py` | `RegistryCache`, keyed `(url, dataset, kind)`, 60 s TTL, `invalidate()`. | Reuse with `kind="catalog"`. |
+| `dataset_create.py` | `BUNDLED_SHAPES = ("identity.ttl", "delegation.ttl", "fluent.ttl")` are installed into new datasets. | Add `catalog.ttl`. |
+| Tests | `tests/_rdfstore.py` is an in-memory rdflib `Dataset` (`default_union=True`) with `IdentityStub` knobs (`admin`, `write_grant`, `denied_write_graphs`). `@pytest.mark.jena` and `@pytest.mark.fluree` lanes exist. `test_bank_scoped_graphs.py` pins the "no opt-in means byte-identical" promise. | The catalog tests can run without a live store. Copy the compatibility-promise test. |
+
+## 3. Decisions to settle before coding
+
+| # | Decision | Recommendation |
+|---|---|---|
+| D1 | Identity | Holon IRI `urn:holon:{slug}-{uuid4}`; `slug` is `[a-z0-9-]+`, unique per dataset, kept as `holon:slug` and resolvable by lookup. Graph IRI `{holonIRI}:g:{role}:{n}`. No colons inside slug or GUID, since several helpers split on `:`. Ownership is never parsed from an IRI. |
+| D2 | Catalog location | New unscoped `catalog` role. Writable by the bridge and admins only, modelled on `audit.is_audit_graph`. Its IRI is derived from the holons graph IRI the way `audit_graph()` is, so the 23 `check_write`/`check_replace` call sites keep their signatures. |
+| D3 | Vocabulary | Assert one direction only (holon to graph); derive the inverse at query time. Role-specific predicates; graph metadata (order, status) on the graph resource. See section 4. |
+| D4 | Inheritance | Ordered `holon:references` entries naming a graph and the role it is inherited as. Resolution order: own graphs first, then references in declared order. No automatic walk up `isPartOf`. Cycles are rejected by SHACL. |
+| D5 | Configuration order | Explicit request, then the holon's own config, then explicitly referenced parents, then dataset (bank config and env), then bridge defaults. Config may select among options the caller already has; it never grants. |
+| D6 | Persona overlay | v1: persona tiers keep applying to the dataset-level `holons`/`scene` graphs (the implicit root holon). Catalogued sub-holons resolve in the ground-truth tier. Revisit once there is a concrete need. |
+| D7 | Read gating | v1 keeps parity: non-persona graphs stay readable. Encapsulation is therefore write-side only until Phase 5 adds holon-scoped read grants. |
+| D8 | Fluent graph | Split the **role** now and the **storage** later, per holon. Fluent history (`hevt:StateAssertion` entries) is addressed through a `fluent` role from Phase 4 onwards. A holon may declare the same graph under both the `fluent` and `event` roles, so existing holons keep resolving to the events graph with no data move. New holons get separate fluent and event graphs by default. Migrating an existing holon is a per-holon move of triples plus a catalog edit, with no code change. The `hevt:StateAssertion` IRIs do not change; only their placement does. The scene graph stays the materialised current value, and history is primary. Reasons for the split: the event log is optional and prunable, carries request payloads that want a narrower read audience, and should not hold state history that as-of reads depend on. |
+
+## 4. Catalog vocabulary and shape
+
+The shape below was run through pySHACL against a good catalog, a catalog with a
+double-owned graph, and one with a bad slug and a missing scene graph. It
+conforms, fires "at most one holon" twice, and fires the slug and scene-graph
+messages, as intended. Every constraint is local to the catalog graph, so it is
+not affected by the flat-graph SPARQLConstraint limitation.
+
+```turtle {id="catalog-example" label="Example catalog entries"}
+@prefix holon: <https://w3id.org/holon/> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+
+<urn:holon:todo-3f9a1c2e> a holon:CatalogEntry ;
+  rdfs:label "My To-Do Holon" ;
+  holon:slug "todo" ;
+  holon:hasSceneGraph <urn:holon:todo-3f9a1c2e:g:scene:1> ;
+  holon:hasShapeGraph <urn:holon:todo-3f9a1c2e:g:shape:1>,
+                      <urn:holon:todo-3f9a1c2e:g:shape:2> .
+
+<urn:holon:notes-77b0d4aa> a holon:CatalogEntry ;
+  holon:slug "notes" ;
+  holon:hasSceneGraph <urn:holon:notes-77b0d4aa:g:scene:1> .
+```
+
+```turtle {id="catalog-shapes" label="catalog.ttl (bundled shape, as shipped in Phase 1)"}
+@prefix holon: <https://w3id.org/holon/> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh:    <http://www.w3.org/ns/shacl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+
+<urn:holon:catalog-shapes> a owl:Ontology ;
+    sh:declare [ sh:prefix "holon" ; sh:namespace "https://w3id.org/holon/"^^xsd:anyURI ] .
+
+holon:CatalogEntryShape a sh:NodeShape ;
+    rdfs:comment "A catalogued holon: one slug, at least one scene graph, and no graph shared with another holon."@en ;
+    sh:targetClass holon:CatalogEntry ;
+    sh:property [
+        sh:path holon:slug ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:pattern "^[a-z0-9]+(-[a-z0-9]+)*$" ;
+        sh:message "a catalogued holon needs exactly one slug of lowercase letters, digits and single hyphens"@en
+    ] ;
+    sh:property [
+        sh:path holon:hasSceneGraph ;
+        sh:minCount 1 ;
+        sh:message "a catalogued holon needs at least one scene graph"@en
+    ] ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:prefixes <urn:holon:catalog-shapes> ;
+        sh:message "a graph may be owned by at most one holon"@en ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this (holon:hasShapeGraph|holon:hasSceneGraph|holon:hasEventGraph|holon:hasFluentGraph|holon:hasNamedQueryGraph|holon:hasReactorGraph) ?value .
+                ?other (holon:hasShapeGraph|holon:hasSceneGraph|holon:hasEventGraph|holon:hasFluentGraph|holon:hasNamedQueryGraph|holon:hasReactorGraph) ?value .
+                FILTER (?other != $this)
+            }"""
+    ] .
+
+holon:HolonGraphShape a sh:NodeShape ;
+    rdfs:comment "A graph a catalogued holon owns: a positive order and an active/retired status."@en ;
+    sh:targetClass holon:HolonGraph ;
+    sh:property [
+        sh:path holon:graphOrder ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1
+    ] ;
+    sh:property [
+        sh:path holon:graphStatus ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "active" "retired" )
+    ] .
+
+holon:GraphReferenceShape a sh:NodeShape ;
+    rdfs:comment "An explicit inheritance edge: which graph, inherited as which role, in what order."@en ;
+    sh:targetClass holon:GraphReference ;
+    sh:property [
+        sh:path holon:referencedGraph ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI
+    ] ;
+    sh:property [
+        sh:path holon:inheritedRole ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "shape" "scene" "event" "fluent" "named-query" "reactor" "ontology" "taxonomy" )
+    ] ;
+    sh:property [
+        sh:path holon:referenceOrder ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1
+    ] .
+```
+
+The shipped shape also constrains graph order and status and the role on every
+reference. Two rules are enforced at write time in `holon_catalog.py` rather than
+in SHACL: slug uniqueness across the catalog (`slug_taken`), and no cycles
+through `holon:references` (`reference_cycle`). A hand-edited catalog can
+therefore still contain either; the loader tolerates both.
+
+## 5. Phases
+
+Sizes are relative (S, M, L), not time estimates.
+
+### Phase 0 — Verify and decide (S, no code)
+
+1. Confirm what the live default graph shows. Run a plain
+   `SELECT * WHERE { ?s ?p ?o } LIMIT 1` on a dataset whose data sits only in
+   named graphs. The test store uses `default_union=True`, which suggests the
+   bridge's own context queries expect a union default graph. If the real
+   datasets do too, a query with no `GRAPH` clause bypasses every graph-level
+   check today, and holon encapsulation would be bypassable the same way.
+2. Run the existing suite and record the baseline failures, so later runs can be
+   diffed against it.
+3. Settle D1 to D8 and commit the decisions as an architecture DataBook in
+   `docs/architecture/`.
+
+### Phase 1 — Catalog foundation (M, additive, no behaviour change)
+
+- `conn.py`: split roles into dataset-level and holon-level; add `catalog`;
+  add `Conn.holon_graph(holon_iri, role, ordinal)` as the only place these IRIs
+  are minted (reuse `_IRI_UNSAFE`). `describe()` and `graph()` are unchanged.
+- New `holon_catalog.py`:
+  - `HolonGraphs` (role to ordered graph tuple, plus references);
+  - `resolve(client, conn, holon)`, `owner_of(client, conn, graph)`,
+    `list_holons`, `create_entry`, `add_graph`, `retire_graph`;
+  - cached through `RegistryCache` (`kind="catalog"`), invalidated by every
+    catalog write;
+  - a compatibility resolver: for a dataset with no catalog, `resolve` returns
+    the implicit root holon mapped onto today's `conn.graph(role)` graphs, with
+    the `fluent` role resolving to the same events graph as `event` (D8);
+  - `resolve` allows one graph under two roles for the same holon. Catalog
+    ownership stays one holon per graph.
+- `shapes/catalog.ttl` (section 4) added to `BUNDLED_SHAPES`.
+- `acl.py` / `audit`-style guard: `is_catalog_graph(target, holons_graph)`,
+  denying non-admin writes and replaces. The catalog graph IRI is derived from the
+  holons graph IRI, mirroring `audit_graph()`.
+- Tests: `tests/test_holon_catalog.py` on `RdfStore`; a compatibility test
+  modelled on `test_bank_scoped_graphs.py` (no catalog means byte-identical
+  behaviour); a lint-style test that nothing outside `conn.py` and
+  `holon_catalog.py` builds a holon graph IRI from a string.
+
+### Phase 2 — Create and write path (M)
+
+- New `routes/catalog.py` and `holonbridge_mcp/tools/catalog.py` (register in
+  `tools/__init__.py`): `POST /catalog/holon` (mint, write the entry and declare its graphs
+  in one SPARQL Update under the write lock, so creation is atomic), `GET
+  /catalog/holons`, `GET /catalog/holon/{id}`, add and retire graph, add
+  reference.
+- `routes/holon_routes.py`: `POST /holon` accepts `holon` and `role` and resolves
+  the target graph from the catalog; `graph_iri` still works.
+- `acl.py`: `check_write` and `check_replace` also accept a holon-level grant
+  (`<holon> holon:grantsWrite|grantsReplace <person>`) when `owner_of(target)`
+  returns a holon. Delegations keep their current graph-level behaviour.
+- `ingest.write_turtle_to_graph`: default shapes graph resolved through the
+  owner, falling back to `conn.shapes_graph`.
+- `write_lock.py`: add a holon-scoped key variant; leave `for_conn` as is.
+- Tests: ACL (holon-level grant, no implied replace), ingest default-shapes
+  resolution, atomic creation.
+
+### Phase 3 — Read path (M)
+
+- `persona_scope.resolve_scope_graphs`: optional `holon` argument; own graphs
+  then references, each `ScopedGraph` carrying a `source` (own or referenced)
+  next to `role`.
+- `holon.py`: `as_of_query`, `_list_mode_fluents`, `_boundary_shapes` take graph
+  lists, via a small helper in `rdfutil.py` that emits `VALUES ?g { ... } GRAPH ?g`
+  blocks. These variable graph positions are bridge-generated from catalog data,
+  never from a request, so they do not conflict with the fail-closed rule for raw
+  SPARQL. The frontmatter reports the holon's graphs and a `catalog` block.
+- `routes/holon_routes.py` (`GET /holon`): use the catalog when the holon is
+  catalogued, the legacy path otherwise. `routes/graphs.py` (`GET /graphs`):
+  annotate each graph with owner and role.
+- Tests: extend the patterns in `test_get_holon_asof.py`.
+
+### Phase 4 — Fluent and validation (L)
+
+- `fluent.py`, `fluent_transaction.py`, `routes/fluent.py`: take a `HolonGraphs`
+  instead of `conn.graph("events")`, `conn.scene_graph`, `conn.shapes_graph`; the
+  ACL check iterates the resolved graphs plus `sequences`.
+- Address fluent history through the `fluent` role (D8). The writer asks for the
+  holon's `fluent` graphs and its `scene` graphs; it never asks for "events" to
+  find state history. `as_of_query` and `_list_mode_fluents` read the `fluent`
+  role. Event-log writers (`create_message`, ingestion and acceptance records)
+  use the `event` role. For legacy holons both roles resolve to the same graph,
+  so behaviour is unchanged.
+- `holon:hasFluentGraph` is added to the vocabulary. New holons created in
+  Phase 2 onwards are given separate fluent and event graphs.
+- Add an optional, separate step (later, per holon): `POST
+  /catalog/holon/{id}/split-fluents` moves `hevt:StateAssertion` resources and
+  their properties from the shared graph into a new fluent graph in one atomic
+  update, then edits the catalog entry. Not needed for Phase 4 to ship.
+- `shacl.py`: holon context for validation is the referenced ontology and
+  taxonomy graphs plus sibling graphs, merged into a scratch copy as today. Keep
+  `_reject_graph_crossing_constraints`.
+- `scheduler/proposer.py` and `scheduler/runner.py`: resolve the shapes graph by
+  holon.
+- Check `structural_freeze._protected_triples`, which already takes a graph and
+  should need little.
+- Tests: the `test_fluent_*` family and `test_shacl_context.py`, plus a test that
+  a holon with `fluent` and `event` mapped to one graph and one with them mapped
+  to two graphs return identical as-of results for the same history.
+
+### Phase 5 — Holon-scoped queries, read gating, export (M to L)
+
+- `routes/sparql.py`: optional `holon` parameter. The bridge resolves the graph
+  set and passes it as SPARQL Protocol dataset parameters (`default-graph-uri` and
+  `named-graph-uri`) rather than rewriting query text. `fuseki.py` already handles
+  `default-graph-uri`; `named-graph-uri` is the addition. Existing fail-closed
+  behaviour for variable graph positions is unchanged.
+- `acl.authorize_query`: add the holon read gate (D7).
+- `snapshot.named_graphs` and `export.take_export`: optional holon filter. A
+  holon export is a DataBook with one block per graph (reuse `scope_bnodes`).
+  Importing it mints a new holon with a link back, never reusing the identifier.
+
+### Phase 6 — Per-holon registries (L, optional, last)
+
+Named queries, rules, triggers, portals, pipelines. The catalog already allows
+declaring a `hasNamedQueryGraph`. Lookup becomes holon first, then dataset
+(`named_queries.py`, `named_rules.py`, `trigger_registry.py`, `triggers.py`,
+`portal.py`, `toolset.py`). Trigger sweeps iterate catalog entries with a
+reactor graph. Decide after Phases 1 to 5 have seen real use.
+
+### Phase 7 — Adoption and compatibility (S)
+
+- `POST /catalog/adopt` writes an explicit catalog entry for a dataset's existing
+  graphs (for example `ds:chloe`), so no data move is needed.
+- A "what's new" entry in `docs/whats-new.databook.md` per merged PR, and the
+  architecture DataBook from Phase 0.
+
+### Phase 8 — Extract a subordinate holon (M)
+
+`POST /catalog/holon/{id}/extract`: a subject set moves from the parent's graphs
+into a new holon's graphs in one atomic SPARQL Update, leaving `isPartOf` and
+optionally a portal behind. `succession.py` (`_structure_update`, `_undo_update`)
+is the precedent for a multi-step change with an undo.
+
+## 6. PR sequence
+
+1. Phase 0 DataBook, then Phase 1.
+2. Phase 2.
+3. Phase 3.
+4. Phase 4.
+5. Phase 5.
+6. Phase 8, Phase 7 documentation, Phase 6 last.
+
+Each PR carries its own tests and its `whats-new` entry, and leaves a
+catalog-less dataset unchanged.
+
+## 7. Test strategy
+
+- Add a `default_union` switch to `RdfStore` so encapsulation tests can run with
+  and without a union default graph.
+- Contract test: no catalog means byte-identical behaviour across `graph()`,
+  `describe()`, `get_holon` and the write path.
+- Jena and Fluree lanes: multi-graph atomic update, and Fluree's requirement that
+  graph store calls always name a target graph.
+
+## 8. Risks and things I did not verify
+
+- **Default graph.** Not checked on a live dataset. Phase 0 item 1 settles it.
+- **Locking.** The write lock is in-process only; several bridge processes on one
+  dataset are still uncovered, as today.
+- **Fluree.** Named-graph handling and the per-ledger endpoints need their own
+  test lane before relying on the multi-graph update.
+- **Web apps.** Navigator assumes one ontology graph per dataset in several tabs
+  and write paths; ontology and taxonomy stay dataset-level, but the screens will
+  need the catalog to show holon-level graphs.
+- **Not read:** `fluent.py`, `triggers.py`, `portal.py`, `pipeline.py` in full;
+  call sites were found by search. The `RegistryCache` and shape-installation
+  mechanisms were read directly.
