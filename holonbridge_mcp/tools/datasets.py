@@ -272,7 +272,9 @@ async def list_snapshots() -> dict:
 
 
 @mcp.tool()
-async def export_dataset(link_ttl_seconds: int | None = None) -> dict:
+async def export_dataset(
+    link_ttl_seconds: int | None = None, holon: str | None = None
+) -> dict:
     """Write the ACTIVE dataset as ONE zipped TriG file you can fetch and keep somewhere else.
 
     A snapshot (``snapshot_dataset``) is a checkpoint on the bridge's own disk, for a
@@ -294,10 +296,17 @@ async def export_dataset(link_ttl_seconds: int | None = None) -> dict:
     than the operator's ``SNAPSHOT_MAX_AGE_DAYS`` (never the newest). Refuses an empty
     dataset, and one over ``EXPORT_MAX_BYTES``. Off unless the operator set ``SNAPSHOT_DIR``.
     Acts on the active dataset -- ``switch_dataset`` first.
+
+    ``holon`` (IRI or slug of a catalogued holon) exports only the graphs that holon owns,
+    in every role, with its slug, graphs and references in the manifest; not its
+    references, and not the default graph. Retention is counted separately for holon exports
+    and whole-dataset exports. There is no import for it yet.
     """
     body: dict = {}
     if link_ttl_seconds is not None:
         body["linkTtlSeconds"] = link_ttl_seconds
+    if holon is not None:
+        body["holon"] = holon
     return await _call("POST", "/admin/dataset/export", json_body=body)
 
 

@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.44
+version: 1.0.45
 created: 2026-09-27
 updated: 2026-12-02
 author:
@@ -45,6 +45,27 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-02 (queries, reads and exports can be scoped to one holon)
+
+- **`/sparql/select` and `/sparql/construct` take `holon`** (and so do the `sparql_select` and
+  `sparql_construct` MCP tools). The query runs against that holon's own graphs and the graphs it
+  references and nothing else: a query naming no graph reads their merge, and naming any other graph
+  matches nothing. The bridge sends the set as SPARQL Protocol parameters (`default-graph-uri`,
+  `named-graph-uri`) rather than rewriting the query. An unknown holon is a 404; a store that cannot
+  take those parameters (Fluree) is refused instead of run dataset-wide.
+- **A holon can be restricted.** `POST /catalog/holon/{id}/read-access` (administrators; MCP
+  `set_holon_read_access`, or `restricted` when creating) limits reads of its graphs to
+  administrators, people the holon names with `holon:grantsRead`, and holders of a read delegation
+  naming the graph. It applies to `/sparql`, `GET /graph`, `GET /holon`, projections and portals, and a
+  holon that references a restricted holon's graph does not open it. The default is open, so nothing
+  that was readable changes.
+- **`POST /admin/dataset/export` and `export_dataset` take `holon`**: only the graphs the holon owns,
+  with its slug, graphs and references in the manifest. Holon and whole-dataset exports are retained
+  separately.
+- **Not yet:** importing a holon export, gating the graphs a read named query reads (named queries run
+  under the definer's rights), and a live-Fuseki run of the scoped-query behaviour
+  (`tests/test_holon_scope_live.py` is there, skipped without `HOLONBRIDGE_TEST_FUSEKI_URL`).
 
 ### 2026-12-02 (a catalogued holon takes fluent writes and its own shapes)
 
@@ -1002,6 +1023,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-02-f a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "Queries, reads and exports can be scoped to one catalogued holon" ;
+    dcterms:description "POST /sparql/select, /sparql/construct and the matching MCP tools take holon: HolonGraphs.scope_graphs (own active graphs in every role, then references) is sent as SPARQL Protocol dataset parameters, default-graph-uri and named-graph-uri once per graph via fuseki.dataset_params, so a query naming no graph reads their merge, GRAPH over any other graph matches nothing and the protocol dataset replaces FROM and FROM NAMED. A graph given with holon must be in scope; an unknown holon is a 404; a store that cannot take the parameters is refused (400 holon_scope_unsupported). A catalog entry may carry holon:readAccess holon:Restricted (POST /catalog/holon/{id}/read-access, restricted on create, MCP set_holon_read_access); acl.holon_read_gate then refuses reads of that holon's graphs unless the caller is an administrator, is named by the holon's holon:grantsRead, or holds a read delegation naming the graph. It runs in authorize_query for named graphs and for a scoped query's scope graphs, and in GET /holon; a reference into a restricted holon does not open it; ownership and the flag are read fresh from the catalog graph. POST /admin/dataset/export and export_dataset take holon: only the graphs the holon owns, with holon metadata in the manifest, retained separately from whole-dataset exports. The default is open, so nothing readable before is gated. Known limits: no import, read named queries are definer's rights and are not gated at registration, restriction covers content not existence and has no per-role setting, Fuseki only, and the protocol behaviour was not run against a live Fuseki (tests/test_holon_scope_live.py is skipped without HOLONBRIDGE_TEST_FUSEKI_URL)." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-02-e a hb:ReleaseNote ;
     dcterms:date "2026-12-02"^^xsd:date ;

@@ -66,6 +66,21 @@ class CreateHolonRequest(BaseModel):
             "exists in the store only once something is written to it."
         ),
     )
+    restricted: bool = Field(
+        default=False,
+        description="Create the holon read-restricted (see POST /catalog/holon/{id}/read-access).",
+    )
+
+
+class ReadAccessRequest(BaseModel):
+    restricted: bool = Field(
+        ...,
+        description=(
+            "true: only an administrator, a person the holon names with holon:grantsRead, "
+            "or a holder of a read delegation naming a graph may read the holon's graphs. "
+            "false: readable as any other graph is (the default)."
+        ),
+    )
 
 
 class AddGraphRequest(BaseModel):
@@ -141,13 +156,37 @@ async def create_entry(
     await _require_catalog_writer(conn, client, animus)
     try:
         entry = await hc.create_entry(
-            client, conn, slug=body.slug, label=body.label, roles=body.roles
+            client, conn, slug=body.slug, label=body.label, roles=body.roles,
+            restricted=body.restricted,
         )
     except hc.CatalogError as exc:
         raise _refused(exc) from exc
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
     return _with_scope(entry)
+
+
+@router.post("/holon/{holon:path}/read-access")
+async def set_read_access(
+    holon: str, body: ReadAccessRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
+) -> dict:
+    """Restrict or reopen reads of a catalogued holon's graphs. Administrators only.
+
+    A restricted holon's graphs -- through ``/sparql`` (named or scoped by ``holon``),
+    ``GET /graph``, ``GET /holon`` and the other routes that authorise a query -- may be
+    read by an administrator, by a person the holon names with ``holon:grantsRead``
+    (written to the holons graph like ``grantsWrite``), or by a holder of a read
+    delegation naming the graph. The holon's catalog entry stays listable: what is
+    restricted is its content, not that it exists.
+    """
+    await _require_catalog_writer(conn, client, animus)
+    try:
+        entry = await hc.set_read_access(client, conn, holon, restricted=body.restricted)
+    except hc.CatalogError as exc:
+        raise _refused(exc) from exc
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    return {"holon": entry.holon, "restricted": entry.restricted}
 
 
 @router.post("/holon/{holon:path}/graph", status_code=status.HTTP_201_CREATED)

@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.5.0
+version: 0.6.0
 created: 2026-12-01
 updated: 2026-12-02
 author:
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phases-1-4-implemented
+status: phases-1-5-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -67,7 +67,7 @@ sense, an agreed entity graph in scope for a holarchy).
 | D4 | Inheritance | Ordered `holon:references` entries naming a graph and the role it is inherited as. Resolution order: own graphs first, then references in declared order. No automatic walk up `isPartOf`. Cycles are rejected by SHACL. |
 | D5 | Configuration order | Explicit request, then the holon's own config, then explicitly referenced parents, then dataset (bank config and env), then bridge defaults. Config may select among options the caller already has; it never grants. |
 | D6 | Persona overlay | v1: persona tiers keep applying to the dataset-level `holons`/`scene` graphs (the implicit root holon). Catalogued sub-holons resolve in the ground-truth tier. Revisit once there is a concrete need. |
-| D7 | Read gating | v1 keeps parity: non-persona graphs stay readable. Encapsulation is therefore write-side only until Phase 5 adds holon-scoped read grants. |
+| D7 | Read gating | Default keeps parity: non-persona graphs stay readable. Phase 5 adds an opt-in: a holon marked `holon:readAccess holon:Restricted` is readable only by an administrator, a person it names with `holon:grantsRead`, or a holder of a read delegation naming the graph. |
 | D8 | Fluent graph | Split the **role** now and the **storage** later, per holon. Fluent history (`hevt:StateAssertion` entries) is addressed through a `fluent` role from Phase 4 onwards. A holon may declare the same graph under both the `fluent` and `event` roles, so existing holons keep resolving to the events graph with no data move. New holons get separate fluent and event graphs by default. Migrating an existing holon is a per-holon move of triples plus a catalog edit, with no code change. The `hevt:StateAssertion` IRIs do not change; only their placement does. The scene graph stays the materialised current value, and history is primary. Reasons for the split: the event log is optional and prunable, carries request payloads that want a narrower read audience, and should not hold state history that as-of reads depend on. |
 
 ## 4. Catalog vocabulary and shape
@@ -384,17 +384,55 @@ Limits, stated plainly:
   `scheduler/proposer.py` and `scheduler/runner.py`.
 - Tested on rdflib and stubs (pyshacl for the gated cases), not a live Jena.
 
-### Phase 5 — Holon-scoped queries, read gating, export (M to L)
+### Phase 5 — Holon-scoped queries, read gating, export (M to L) — implemented
 
-- `routes/sparql.py`: optional `holon` parameter. The bridge resolves the graph
-  set and passes it as SPARQL Protocol dataset parameters (`default-graph-uri` and
-  `named-graph-uri`) rather than rewriting query text. `fuseki.py` already handles
-  `default-graph-uri`; `named-graph-uri` is the addition. Existing fail-closed
-  behaviour for variable graph positions is unchanged.
-- `acl.authorize_query`: add the holon read gate (D7).
-- `snapshot.named_graphs` and `export.take_export`: optional holon filter. A
-  holon export is a DataBook with one block per graph (reuse `scope_bnodes`).
-  Importing it mints a new holon with a link back, never reusing the identifier.
+What shipped:
+
+- **Holon-scoped queries.** `POST /sparql/select` and `/sparql/construct` (and the MCP
+  `sparql_select`, `sparql_construct`) take `holon`. The bridge resolves the holon's scope
+  (`HolonGraphs.scope_graphs()`: its own active graphs in every role, then its references) and
+  sends it as SPARQL Protocol parameters, not as rewritten query text: `default-graph-uri` for
+  each scope graph, so a query naming no graph reads their merge, and `named-graph-uri` for each,
+  so `GRAPH <g>` over any other graph matches nothing and the protocol dataset replaces
+  `FROM` / `FROM NAMED` in the text. `fuseki.dataset_params` builds the query string.
+  With `graph` as well, `graph` must be in scope and becomes the only default graph. An unknown
+  holon is a 404. A store that cannot take dataset parameters (Fluree) is refused (400
+  `holon_scope_unsupported`) rather than run dataset-wide. Fail-closed handling of variable graph
+  positions is unchanged, and the text is still checked graph by graph.
+- **Read gate (D7).** `POST /catalog/holon/{id}/read-access` (administrators; MCP
+  `set_holon_read_access`, and `restricted` on create) marks a holon restricted. `acl.holon_read_gate`
+  then refuses a read of any graph a restricted holon owns unless the caller is an administrator,
+  is named by the holon's `holon:grantsRead` (written to the holons graph like `grantsWrite`;
+  it covers graphs added later), or holds a read delegation naming that graph. It runs inside
+  `authorize_query` for every graph the query names and for the scope graphs of a holon-scoped
+  query, so `/sparql`, `GET /graph`, projections and portals are covered; `GET /holon` calls it
+  on the holon's scope. A scoped query over a holon that references a restricted holon's graph
+  is refused unless the caller may read that holon too: a reference gives sight to the holon, not
+  to its readers. Ownership and the flag are read from the catalog graph on every call, not
+  the cached snapshot. The default is open, so nothing readable before is gated.
+- **Export.** `POST /admin/dataset/export` and `export_dataset` take `holon`: a zipped TriG of
+  the graphs the holon owns (every role, retired included), with its slug, graphs, references and
+  flag in the manifest; no default graph and no referenced graph. Still administrators only.
+  Retention is counted per kind, so holon exports and whole-dataset exports never push each other
+  out.
+
+Limits, stated plainly:
+
+- **Import is not implemented.** The export carries what an import would need, but minting a new
+  holon from one, with a link back, needs a decision on rewriting graph IRIs and is left out.
+- **Read named queries are definer's rights.** Registration checks the graphs an update body
+  writes, not those a read body reads, and invocation is gated by Toolset. A registered named
+  query can therefore read a restricted holon's graphs for its invokers. Gating read bodies at
+  registration is a follow-up.
+- **Restriction covers content, not existence.** `GET /catalog/...` still lists a restricted
+  holon, its graph IRIs and references to any identified caller. Event and fluent graphs are
+  restricted with the holon; there is no per-role setting.
+- **Roles do not grant holon reads.** A Role's ReadGrant is scoped to a persona; only the holon's
+  `grantsRead` and delegations apply.
+- **Fuseki only**, and not yet run against a live Fuseki: `tests/test_holon_scope_live.py` checks
+  the protocol behaviour (merged default graph, unlisted named graphs matching nothing, protocol
+  dataset replacing `FROM`) and is skipped unless `HOLONBRIDGE_TEST_FUSEKI_URL` is set. The unit
+  tests use an emulation of that behaviour.
 
 ### Phase 6 — Per-holon registries (L, optional, last)
 
@@ -424,7 +462,7 @@ is the precedent for a multi-step change with an undo.
 2. Phase 2.
 3. Phase 3 (done).
 4. Phase 4 (done).
-5. Phase 5.
+5. Phase 5 (done).
 6. Phase 8, Phase 7 documentation, Phase 6 last.
 
 Each PR carries its own tests and its `whats-new` entry, and leaves a
