@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.6.0
+version: 0.7.0
 created: 2026-12-01
 updated: 2026-12-02
 author:
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phases-1-5-implemented
+status: phases-1-5-8-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -449,12 +449,33 @@ reactor graph. Decide after Phases 1 to 5 have seen real use.
 - A "what's new" entry in `docs/whats-new.databook.md` per merged PR, and the
   architecture DataBook from Phase 0.
 
-### Phase 8 — Extract a subordinate holon (M)
+### Phase 8 — Extract a subordinate holon (M) — implemented
 
-`POST /catalog/holon/{id}/extract`: a subject set moves from the parent's graphs
-into a new holon's graphs in one atomic SPARQL Update, leaving `isPartOf` and
-optionally a portal behind. `succession.py` (`_structure_update`, `_undo_update`)
-is the precedent for a multi-step change with an undo.
+`POST /catalog/holon/{id}/extract` (administrators; MCP `extract_catalog_holon`) moves a
+set of subjects out of a catalogued holon into a new one. `holon_extract.extract` builds
+**one SPARQL Update** under the write lock, so the new catalog entry, the move and the
+containment links succeed or fail together: `hc.entry_insert` (the pure half of
+`create_entry`) writes the entry; a `DELETE`/`INSERT` moves every triple whose subject is in
+the set from the parent's own scene graphs to the new holon's first scene graph; ledger
+entries (`?a hevt:forFluent ?f`, `?f` in the set) move from the parent's own fluent graphs
+to the new holon's first fluent graph; and `INSERT DATA` adds `C isPartOf P` to a scene
+graph of each holon and `s isPartOf C` for each moved subject, so the parent lists the child
+and the child lists its parts.
+
+- Subjects keep their IRIs. The new holon inherits the parent's read restriction (always)
+  and a copy of its references (unless `inherit_references` is false).
+- Refused before anything is written: unknown parent (404), taken slug (409), no subjects,
+  too many (500), an unsafe IRI, a subject that is itself a catalogued holon (400), a
+  subject the parent's own scene graphs do not describe (404, named in the message), a
+  blank-node object in a moved triple (409 `blank_node_objects`), and ledger entries to
+  move when the new holon declares no `fluent` role (409 `no_graph_for_role`).
+- Not done, by design: renaming subjects; moving event, shape, named-query or reactor graphs
+  or `hevt:Transaction` records (they stay with the parent); firing fluent triggers; consulting
+  lifecycle; leaving a portal behind (a follow-up if wanted); moving triples only reachable
+  through a blank node.
+- Not verified: that Jena applies a multi-operation update as one transaction. Tests run on
+  rdflib, which does, and count one update request per extract. `succession.py` remains
+  the precedent for a multi-step change with an undo; extract has no undo.
 
 ## 6. PR sequence
 
@@ -463,7 +484,8 @@ is the precedent for a multi-step change with an undo.
 3. Phase 3 (done).
 4. Phase 4 (done).
 5. Phase 5 (done).
-6. Phase 8, Phase 7 documentation, Phase 6 last.
+6. Phase 8 (done).
+7. Phase 7 (adopt route and documentation), then Phase 6 last.
 
 Each PR carries its own tests and its `whats-new` entry, and leaves a
 catalog-less dataset unchanged.

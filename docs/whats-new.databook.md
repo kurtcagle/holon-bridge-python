@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.45
+version: 1.0.46
 created: 2026-09-27
 updated: 2026-12-02
 author:
@@ -45,6 +45,24 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-02 (a subordinate holon can be extracted from a catalogued one)
+
+- **`POST /catalog/holon/{id}/extract`** (administrators; MCP `extract_catalog_holon`) takes a
+  `slug`, a list of `subjects` and optionally a `label`, `roles` and `inherit_references`. Every
+  triple with one of those subjects moves from the parent's own scene graphs into the new holon's
+  first scene graph, and the fluent ledger entries of any of them move into the new holon's fluent
+  graph. Subject IRIs do not change.
+- **It is one update.** The catalog entry, the move and the links are a single SPARQL Update, so a
+  failure leaves the parent as it was. The new holon is `isPartOf` the parent and each moved subject
+  `isPartOf` the new holon; the parent now lists the child as a neighbour. The new holon inherits the
+  parent's read restriction and, by default, its references.
+- **Refused:** a subject the parent does not describe (404), a blank-node object in a moved triple
+  (409, nothing moves), ledger entries with no fluent graph to go to (409), a taken slug (409), a
+  catalogued holon as a subject (400).
+- **Not done:** event, shape, named-query and reactor graphs and transactions stay with the parent;
+  fluent triggers do not fire; lifecycle is not consulted; no portal is left behind; there is no
+  undo. Jena applying the update as one transaction is assumed, not run live.
 
 ### 2026-12-02 (queries, reads and exports can be scoped to one holon)
 
@@ -1023,6 +1041,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-02-g a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "A subordinate holon can be extracted from a catalogued one" ;
+    dcterms:description "POST /catalog/holon/{id}/extract and MCP extract_catalog_holon (administrators only) call holon_extract.extract, which under the write lock builds one SPARQL Update: hc.entry_insert (the pure half of create_entry) writes the new catalog entry, a DELETE/INSERT moves every triple whose subject is in the set from the parent's own scene graphs to the new holon's first scene graph, a second moves hevt:forFluent ledger entries of moved fluents from the parent's own fluent graphs to the new holon's first fluent graph, and INSERT DATA adds C holon:isPartOf P to a scene graph of each and s holon:isPartOf C for each subject. Subjects keep their IRIs; the new holon inherits holon:readAccess and, unless inherit_references is false, the parent's references. Refused before writing: unknown parent (404), taken slug, no or too many subjects (limit 500), unsafe IRI, a catalogued holon as subject, a subject not described in the parent's own scene graphs (404), a blank-node object (409), ledger entries with no fluent role on the new holon (409). Known limits: event, shape, named-query, reactor graphs and hevt:Transaction records stay with the parent, fluent triggers do not fire, lifecycle is not consulted, no portal is left behind, no undo, and Jena applying a multi-operation update as one transaction is assumed, not verified live. Tested on rdflib with a non-union default graph." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-02-f a hb:ReleaseNote ;
     dcterms:date "2026-12-02"^^xsd:date ;

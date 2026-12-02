@@ -543,6 +543,43 @@ def _graph_triples(holon: str, role: str, iri: str, ordinal: int) -> str:
     )
 
 
+def entry_insert(
+    conn: Conn,
+    *,
+    holon: str,
+    slug: str,
+    label: str | None,
+    roles: Sequence[str],
+    restricted: bool = False,
+    references: Sequence[Reference] = (),
+) -> str:
+    """The ``INSERT DATA`` that catalogues ``holon``: its entry, one graph per role
+    and any ``references`` (copied with fresh nodes, numbered from 1). Pure, so a
+    caller can put it in one update request with other operations -- the extract
+    path does, so the entry and the data move succeed or fail together."""
+    body = [f"  <{holon}> a <{CATALOG_ENTRY}> ;", f"      <{SLUG}> {_literal(slug)}"]
+    if label:
+        body[-1] += " ;"
+        body.append(f"      <{RDFS_LABEL}> {_literal(label)}")
+    if restricted:
+        body[-1] += " ;"
+        body.append(f"      <{READ_ACCESS}> <{READ_RESTRICTED}>")
+    body[-1] += " .\n"
+    triples = "\n".join(body)
+    for role in roles:
+        triples += _graph_triples(holon, role, conn.holon_graph(holon, role, 1), 1)
+    for number, ref in enumerate(references, start=1):
+        node = f"{holon}:ref:{number}"
+        triples += (
+            f"  <{holon}> <{REFERENCES}> <{node}> .\n"
+            f"  <{node}> a <{GRAPH_REFERENCE}> ;\n"
+            f"      <{REFERENCED_GRAPH}> {_iri(ref.graph)} ;\n"
+            f"      <{INHERITED_ROLE}> {_literal(ref.role)} ;\n"
+            f"      <{REFERENCE_ORDER}> {ref.order} .\n"
+        )
+    return f"{_PREFIXES}INSERT DATA {{ GRAPH <{conn.catalog_graph}> {{\n{triples}}} }}"
+
+
 async def create_entry(
     client: FusekiClient,
     conn: Conn,
@@ -572,20 +609,11 @@ async def create_entry(
         if holon in snap.entries:
             raise CatalogError("holon_exists", f"{holon} is already catalogued", status=409)
 
-        body = [f"  <{holon}> a <{CATALOG_ENTRY}> ;", f"      <{SLUG}> {_literal(slug)}"]
-        if label:
-            body[-1] += " ;"
-            body.append(f"      <{RDFS_LABEL}> {_literal(label)}")
-        if restricted:
-            body[-1] += " ;"
-            body.append(f"      <{READ_ACCESS}> <{READ_RESTRICTED}>")
-        body[-1] += " .\n"
-        triples = "\n".join(body)
-        for role in role_list:
-            triples += _graph_triples(holon, role, conn.holon_graph(holon, role, 1), 1)
-
         await client.update(
-            conn, f"{_PREFIXES}INSERT DATA {{ GRAPH <{conn.catalog_graph}> {{\n{triples}}} }}"
+            conn,
+            entry_insert(
+                conn, holon=holon, slug=slug, label=label, roles=role_list, restricted=restricted
+            ),
         )
         invalidate(conn)
         snap = await snapshot(client, conn, refresh=True)
