@@ -62,10 +62,13 @@ constant, not the call sites, once you've decided:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final
+from typing import TYPE_CHECKING, Final, Sequence
 
 from .conn import Conn
 from .lifecycle import tombstoned_filter
+
+if TYPE_CHECKING:  # pragma: no cover - typing only; holon_catalog imports conn, not this module
+    from .holon_catalog import HolonGraphs
 
 #: Graph roles that get persona-scoped. Conn.GRAPH_ROLES has thirteen
 #: roles; only these two are in play here. `events` (the fluent ledger) is
@@ -99,10 +102,47 @@ class ScopedGraph:
     iri: str
     rank: int
     role: str
+    #: ``"own"`` or ``"referenced"`` for a graph that came from a catalogued
+    #: holon's read scope; ``None`` for every other graph (persona graphs and
+    #: the dataset-wide ground-truth graphs), so existing callers see no change.
+    source: str | None = None
+
+
+def holon_ground_truth(holon: "HolonGraphs", first_rank: int) -> list[ScopedGraph]:
+    """The ground-truth tier for a catalogued holon, starting at ``first_rank``.
+
+    A catalogued holon has no separate structural (``holons``) graph: its
+    ``scene`` graphs carry both its structure and its fluent bindings. They
+    therefore stand in the ``holons`` role here, which is the role the
+    neighbourhood queries and the state query read.
+
+    Ranks inside the tier: every graph the holon *owns* shares one rank, so a
+    holon whose content spans several scene graphs reads as their union (nothing
+    in one of its own graphs overrides another). Each graph it *references* then
+    takes its own, lower rank in declared reference order, so the holon can
+    override what it inherits, and an earlier reference overrides a later one.
+    """
+    entries = holon.read_scope("scene")
+    out: list[ScopedGraph] = []
+    rank = first_rank
+    own = [e for e in entries if e.source == "own"]
+    for entry in own:
+        out.append(ScopedGraph(entry.iri, rank, "holons", entry.source))
+    if own:
+        rank += 1
+    for entry in entries:
+        if entry.source != "own":
+            out.append(ScopedGraph(entry.iri, rank, "holons", entry.source))
+            rank += 1
+    return out
 
 
 def resolve_scope_graphs(
-    conn: Conn, *, person_id: str | None, persona: str | None
+    conn: Conn,
+    *,
+    person_id: str | None,
+    persona: str | None,
+    holon: "HolonGraphs | None" = None,
 ) -> list[ScopedGraph]:
     """The graphs a (person_id, persona) pair may read from, ordered
     highest-precedence-first: user-private > persona-public > org ground
@@ -126,6 +166,14 @@ def resolve_scope_graphs(
     is falsy even with a persona set -- defensive rather than load-bearing,
     since AnimusDep already refuses any request that can't resolve a
     Person before this function would run.
+
+    ``holon`` (a catalogued holon's :class:`holon_catalog.HolonGraphs`)
+    replaces only the ground-truth tier: the persona tiers are dataset-level
+    and stay exactly as they are, above it. ``None``, or the implicit root,
+    gives the dataset-wide ground truth as before, so a dataset without a
+    catalog resolves to the identical scope it always did. The caller names
+    the holon, never the request's graph IRIs: the graphs come from the
+    catalog.
     """
     roles = SCOPED_ROLES if HOLONS_BEFORE_SCENE_WITHIN_TIER else tuple(reversed(SCOPED_ROLES))
     scope: list[ScopedGraph] = []
@@ -141,6 +189,10 @@ def resolve_scope_graphs(
         for role in roles:
             scope.append(ScopedGraph(conn.persona_user_graph(persona, role, PUBLIC_USER), rank, role))
             rank += 1
+
+    if holon is not None and not holon.implicit:
+        scope.extend(holon_ground_truth(holon, rank))
+        return scope
 
     for role in roles:
         scope.append(ScopedGraph(conn.graph(role), rank, role))
@@ -182,6 +234,7 @@ def build_neighbour_query(
     direction: str,
     include_scene: bool = False,
     hide_tombstoned: bool = False,
+    ontology_graphs: Sequence[str] | None = None,
 ) -> str:
     """Role-discovering neighbourhood query (up / down / across), scoped
     across `scope` instead of pinned to conn.holons_graph alone.
@@ -212,6 +265,11 @@ def build_neighbour_query(
     holonbridge/lifecycle.py): discovery skips them, a direct read of one does not.
     Off by default so existing callers see no change. It reads ground truth, not
     the persona overlay.
+
+    ``ontology_graphs`` is where the predicate hierarchy is read from. ``None``
+    is the dataset ontology graph, as before. A catalogued holon passes the
+    ontology graphs it references (and the dataset ontology), bridge-generated
+    from the catalog, never from a request.
     """
     graphs = scope if include_scene else [g for g in scope if g.role == "holons"]
     values = " ".join(f"<{g.iri}>" for g in graphs)
@@ -225,12 +283,21 @@ def build_neighbour_query(
     UNION
     {{ ?neighbour ?predicate <{holon_iri}> . }}"""
 
+    if ontology_graphs is None:
+        ontology_block = f"""GRAPH <{conn.ontology_graph}> {{
+    ?predicate rdfs:subPropertyOf* holon:{root} .
+  }}"""
+    else:
+        onto_values = " ".join(f"<{iri}>" for iri in ontology_graphs)
+        ontology_block = f"""VALUES ?og {{ {onto_values} }}
+  GRAPH ?og {{
+    ?predicate rdfs:subPropertyOf* holon:{root} .
+  }}"""
+
     return f"""{_PREFIXES}
 SELECT DISTINCT ?neighbour ?label ?predicate ?g
 WHERE {{
-  GRAPH <{conn.ontology_graph}> {{
-    ?predicate rdfs:subPropertyOf* holon:{root} .
-  }}
+  {ontology_block}
   VALUES ?g {{ {values} }}
   GRAPH ?g {{
     {pattern}

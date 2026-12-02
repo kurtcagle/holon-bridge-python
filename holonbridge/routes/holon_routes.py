@@ -111,6 +111,16 @@ async def holon(
         )
     persona, _persona_source = personas.get(person_id=animus.person, dataset=conn.dataset)
 
+    # A holon with a catalog entry is read from its own and referenced graphs;
+    # anything else (and every dataset without a catalog) takes the dataset-wide
+    # path it always did. The graphs come from the catalog, never the request.
+    try:
+        entry = await hc.resolve(client, conn, iri)
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    if entry is not None:
+        iri = entry.holon
+
     delegator: str | None = None
     if on_behalf_of:
         try:
@@ -123,7 +133,9 @@ async def holon(
             delegator = None  # asking to read as yourself is just a normal read
 
     if delegator is None:
-        scope = resolve_scope_graphs(conn, person_id=animus.person, persona=persona)
+        scope = resolve_scope_graphs(
+            conn, person_id=animus.person, persona=persona, holon=entry
+        )
     else:
 
         async def query_fn(q: str) -> dict:
@@ -148,7 +160,7 @@ async def holon(
             raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
 
         scope = resolve_scope_graphs(
-            conn, person_id=delegator, persona=delegated.persona
+            conn, person_id=delegator, persona=delegated.persona, holon=entry
         )
         delegator_private = {
             conn.persona_user_graph(delegated.persona, role, conn.person_slug(delegator))
@@ -170,6 +182,7 @@ async def holon(
             observed_at=observed_at,
             inserted_at=inserted_at,
             include_tombstoned=include_tombstoned,
+            holon_graphs=entry,
         )
     except AsOfUnsupportedError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

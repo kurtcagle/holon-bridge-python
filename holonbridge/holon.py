@@ -77,13 +77,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from .conn import Conn
 from .databook import Block, DataBook
 from .fuseki import FusekiClient
 from .lifecycle import read_state, read_succession
+from .holon_catalog import HolonGraphs
 from .persona_scope import ScopedGraph, build_neighbour_query, build_state_query
+from .rdfutil import in_graphs
 
 HOLON = "https://w3id.org/holon/"
 HEVT = "https://w3id.org/holon/event/"
@@ -112,13 +114,61 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
+@dataclass(frozen=True)
+class ReadGraphs:
+    """The graphs a catalogued holon is read from, one list per use.
+
+    Built from the holon catalog by :func:`read_graphs`, never from a request.
+    A holon that is not catalogued has no ``ReadGraphs``: every reader below
+    takes ``None`` for it and runs the dataset-wide query it always ran.
+    """
+
+    #: Structure and fluent bindings: own scene graphs, then referenced ones.
+    state: tuple[str, ...]
+    #: Fluent history, read through the ``fluent`` role (plan D8).
+    fluent: tuple[str, ...]
+    #: Predicate and property declarations: referenced ontology graphs, then
+    #: the dataset ontology as the shared baseline.
+    ontology: tuple[str, ...]
+    #: Boundary shapes: own and referenced shape graphs, then the dataset
+    #: shapes graph as the shared baseline.
+    shapes: tuple[str, ...]
+
+
+def _dedupe(*groups: Sequence[str]) -> tuple[str, ...]:
+    seen: dict[str, None] = {}
+    for group in groups:
+        for iri in group:
+            seen.setdefault(iri, None)
+    return tuple(seen)
+
+
+def read_graphs(conn: Conn, holon: HolonGraphs | None) -> ReadGraphs | None:
+    """The read graphs for ``holon``, or ``None`` for the legacy dataset-wide
+    path (no catalog entry, or the implicit root)."""
+    if holon is None or holon.implicit:
+        return None
+    return ReadGraphs(
+        state=tuple(e.iri for e in holon.read_scope("scene")),
+        fluent=tuple(e.iri for e in holon.read_scope("fluent")),
+        ontology=_dedupe(
+            [e.iri for e in holon.read_scope("ontology")], [conn.ontology_graph]
+        ),
+        shapes=_dedupe([e.iri for e in holon.read_scope("shape")], [conn.shapes_graph]),
+    )
+
+
 async def _list_mode_fluents(
-    client: FusekiClient, conn: Conn, holon_iri: str
+    client: FusekiClient, conn: Conn, holon_iri: str, graphs: ReadGraphs | None = None
 ) -> list[str]:
     """Fluents of ``holon_iri`` whose property is declared
     ``holon:ListAccumulator`` -- the same holon -> fluent -> FluentProperty
-    -> operation-mode path ``fluent._read_operation_mode`` follows."""
-    query = f"""{_PREFIXES}
+    -> operation-mode path ``fluent._read_operation_mode`` follows.
+
+    ``graphs`` is the catalogued holon's read graphs; ``None`` reads the
+    dataset-wide holons and ontology graphs."""
+    if graphs is None:
+        query = f"""{_PREFIXES}
 SELECT DISTINCT ?fluent WHERE {{
   GRAPH <{conn.holons_graph}> {{
     <{holon_iri}> ?anyPred ?fluent .
@@ -128,6 +178,16 @@ SELECT DISTINCT ?fluent WHERE {{
   GRAPH <{conn.ontology_graph}> {{
     ?prop holon:fluentOperationMode holon:ListAccumulator .
   }}
+}}
+ORDER BY ?fluent
+LIMIT 20"""
+    else:
+        query = f"""{_PREFIXES}
+SELECT DISTINCT ?fluent WHERE {{
+  {in_graphs(graphs.state, f"<{holon_iri}> ?anyPred ?fluent .", "gs1")}
+  {in_graphs(graphs.state, "?fluent a holon:Fluent .", "gs2")}
+  {in_graphs(graphs.state, "?fluent holon:fluentProperty ?prop .", "gs3")}
+  {in_graphs(graphs.ontology, "?prop holon:fluentOperationMode holon:ListAccumulator .", "go")}
 }}
 ORDER BY ?fluent
 LIMIT 20"""
@@ -148,6 +208,7 @@ def as_of_query(
     *,
     observed_at: str,
     inserted_at: str | None = None,
+    graphs: ReadGraphs | None = None,
 ) -> str:
     """CONSTRUCT the holon's structural triples plus what its fluents'
     values were as of valid-time ``observed_at`` (an ISO xsd:dateTime
@@ -164,6 +225,10 @@ def as_of_query(
 
     Ground-truth only -- see this module's CHANGED note for why an as-of
     read isn't persona-scoped yet.
+
+    ``graphs`` is a catalogued holon's read graphs: structure and fluent
+    declarations come from its scene scope, fluent history from its ``fluent``
+    scope. ``None`` is the dataset-wide holons and events graphs, unchanged.
 
     Walks hevt:StateAssertion by hevt:assertedDateTime directly, rather
     than following hevt:supersedes chains -- consistent with
@@ -182,6 +247,9 @@ def as_of_query(
             f"      FILTER (!BOUND({inserted_var}) || "
             f'{inserted_var} <= "{inserted_at}"^^xsd:dateTime)'
         )
+
+    if graphs is not None:
+        return _as_of_query_in_graphs(holon_iri, observed_at, inserted_at, inserted, known_by, graphs)
 
     return f"""{_PREFIXES}
 CONSTRUCT {{
@@ -219,6 +287,63 @@ WHERE {{
 }}"""
 
 
+def _as_of_query_in_graphs(
+    holon_iri: str,
+    observed_at: str,
+    inserted_at: str | None,
+    inserted: str,
+    known_by,
+    graphs: ReadGraphs,
+) -> str:
+    """:func:`as_of_query` for a catalogued holon. Same logic; the fixed graph
+    names become the holon's own graph lists. The fluent declaration is read
+    triple by triple (each in any of the scene graphs), so a holon whose scene
+    spans several graphs can keep a fluent's type in a different graph from
+    the link that attaches it."""
+    # Built piece by piece rather than as nested f-strings, which only parse on 3.12+.
+    structure = in_graphs(graphs.state, f"<{holon_iri}> ?p ?o .", "gst")
+    declares = in_graphs(graphs.state, f"<{holon_iri}> ?anyPred ?fluent .", "gs1")
+    is_fluent = in_graphs(graphs.state, "?fluent a holon:Fluent .", "gs2")
+    assertion_known = known_by("?assertion", "?insertedAt")
+    assertion_body = (
+        "?assertion hevt:forFluent ?fluent ;\n"
+        "                 hevt:hasValue ?value ;\n"
+        "                 hevt:assertedDateTime ?assertedAt .\n"
+        f'      FILTER (?assertedAt <= "{observed_at}"^^xsd:dateTime)\n'
+        f"      {assertion_known}\n"
+        "      FILTER NOT EXISTS {\n"
+        "        ?assertion hevt:invalidatedAt ?invalidatedAt .\n"
+        f'        FILTER (?invalidatedAt <= "{inserted}"^^xsd:dateTime)\n'
+        "      }"
+    )
+    assertion = in_graphs(graphs.fluent, assertion_body, "gf")
+    later_known = known_by("?later", "?laterInsertedAt")
+    later_body = (
+        "?later hevt:forFluent ?fluent ;\n"
+        "               hevt:assertedDateTime ?laterAt .\n"
+        f'        FILTER (?laterAt <= "{observed_at}"^^xsd:dateTime && ?laterAt > ?assertedAt)\n'
+        f"        {later_known}"
+    )
+    later = in_graphs(graphs.fluent, later_body, "gl")
+    return f"""{_PREFIXES}
+CONSTRUCT {{
+  <{holon_iri}> ?p ?o .
+  ?fluent holon:currentValue ?value .
+}}
+WHERE {{
+  {{ {structure} }}
+  UNION
+  {{
+    {declares}
+    {is_fluent}
+    {assertion}
+    FILTER NOT EXISTS {{
+      {later}
+    }}
+  }}
+}}"""
+
+
 async def _neighbours(
     client: FusekiClient, conn: Conn, query: str
 ) -> list[Neighbour]:
@@ -246,6 +371,7 @@ async def get_holon(
     observed_at: datetime | None = None,
     inserted_at: datetime | None = None,
     include_tombstoned: bool = False,
+    holon_graphs: HolonGraphs | None = None,
 ) -> DataBook:
     """Retrieve a holon and project it as a DataBook.
 
@@ -265,6 +391,13 @@ async def get_holon(
     of the projection to :func:`as_of_query`, which is NOT scope-aware yet
     (see the module docstring) -- ``observed_at`` defaults to now(). With
     no ``inserted_at`` there is no transaction-time bound.
+
+    ``holon_graphs`` is the holon's catalog entry, when it has one (the route
+    resolves it with ``holon_catalog.resolve``, and builds ``scope`` from the
+    same entry). The holon is then read from its own and referenced graphs: the
+    state, neighbour, as-of, list-mode and boundary-shape queries all take their
+    graph lists from it, and the frontmatter reports them under ``catalog``.
+    ``None``, or the implicit root, is the dataset-wide path, unchanged.
     """
 
     if projection_mode not in PROJECTION_MODES:
@@ -273,13 +406,14 @@ async def get_holon(
             f"expected one of {', '.join(PROJECTION_MODES)}"
         )
 
+    graphs = read_graphs(conn, holon_graphs)
     as_of = observed_at is not None or inserted_at is not None
     eff_observed: datetime | None = None
     eff_inserted: datetime | None = None
     if as_of:
         eff_observed = _as_utc(observed_at) if observed_at else datetime.now(timezone.utc)
         eff_inserted = _as_utc(inserted_at) if inserted_at else None
-        list_fluents = await _list_mode_fluents(client, conn, holon_iri)
+        list_fluents = await _list_mode_fluents(client, conn, holon_iri, graphs)
         if list_fluents:
             raise AsOfUnsupportedError(
                 "as-of reads are not supported for a holon with list-mode "
@@ -294,6 +428,7 @@ async def get_holon(
             holon_iri,
             observed_at=eff_observed.isoformat(),
             inserted_at=eff_inserted.isoformat() if eff_inserted else None,
+            graphs=graphs,
         )
     else:
         query = build_state_query(holon_iri, scope)
@@ -302,13 +437,16 @@ async def get_holon(
 
     hide = not include_tombstoned
     up_query = build_neighbour_query(
-        conn, holon_iri, scope, root="isPartOf", direction="up", hide_tombstoned=hide
+        conn, holon_iri, scope, root="isPartOf", direction="up", hide_tombstoned=hide,
+        ontology_graphs=graphs.ontology if graphs else None,
     )
     down_query = build_neighbour_query(
-        conn, holon_iri, scope, root="isPartOf", direction="down", hide_tombstoned=hide
+        conn, holon_iri, scope, root="isPartOf", direction="down", hide_tombstoned=hide,
+        ontology_graphs=graphs.ontology if graphs else None,
     )
     across_query = build_neighbour_query(
-        conn, holon_iri, scope, root="isConnectedTo", direction="across", hide_tombstoned=hide
+        conn, holon_iri, scope, root="isConnectedTo", direction="across", hide_tombstoned=hide,
+        ontology_graphs=graphs.ontology if graphs else None,
     )
 
     parents = await _neighbours(client, conn, up_query)
@@ -333,7 +471,9 @@ async def get_holon(
         # as_of_query really reads, and the scope the neighbourhood
         # queries used goes in ``neighbourScope`` below.
         "scope": (
-            [conn.holons_graph, conn.graph("events")] if as_of else [g.iri for g in scope]
+            ([*graphs.state, *graphs.fluent] if graphs else [conn.holons_graph, conn.graph("events")])
+            if as_of
+            else [g.iri for g in scope]
         ),
         "projection": {
             "mode": projection_mode,
@@ -343,6 +483,9 @@ async def get_holon(
             "tombstonedHidden": hide,
         },
     }
+    if graphs is not None and holon_graphs is not None:
+        frontmatter["graph"] = _catalog_graph_block(conn, holon_graphs, graphs)
+        frontmatter["catalog"] = _catalog_block(holon_graphs)
     lifecycle = await read_state(client, conn, holon_iri)
     frontmatter["lifecycle"] = {"state": lifecycle.state, "since": lifecycle.since}
     successor, predecessor = await read_succession(client, conn, holon_iri)
@@ -395,7 +538,7 @@ async def get_holon(
     )
 
     if include_shapes:
-        shapes = await _boundary_shapes(client, conn, holon_iri)
+        shapes = await _boundary_shapes(client, conn, holon_iri, graphs)
         if shapes.strip():
             book.blocks.append(
                 Block(
@@ -409,8 +552,47 @@ async def get_holon(
     return book
 
 
+def _catalog_graph_block(
+    conn: Conn, holon: HolonGraphs, graphs: ReadGraphs
+) -> dict[str, Any]:
+    """The frontmatter ``graph`` block for a catalogued holon.
+
+    ``named_graph`` and ``scene_graph`` keep their legacy keys because
+    ``POST /holon`` reads ``graph.named_graph`` to find a write target from a
+    projection. For a catalogued holon both are its first active own scene
+    graph, which is where a write for it lands. The full lists are under
+    ``graphs``.
+    """
+    own_scene = holon.own("scene")
+    target = own_scene[0] if own_scene else None
+    return {
+        "dataset": conn.dataset,
+        "holon": holon.holon,
+        "named_graph": target,
+        "scene_graph": target,
+        "graphs": {
+            "scene": list(graphs.state),
+            "fluent": list(graphs.fluent),
+            "ontology": list(graphs.ontology),
+            "shape": list(graphs.shapes),
+        },
+    }
+
+
+def _catalog_block(holon: HolonGraphs) -> dict[str, Any]:
+    """The frontmatter ``catalog`` block: the catalog entry, plus the read scope
+    per role with each graph marked ``own`` or ``referenced``."""
+    roles = sorted({g.role for g in holon.graphs} | {r.role for r in holon.references})
+    block = holon.as_dict()
+    block["readScope"] = {
+        role: [{"iri": e.iri, "source": e.source} for e in holon.read_scope(role)]
+        for role in roles
+    }
+    return block
+
+
 async def _boundary_shapes(
-    client: FusekiClient, conn: Conn, holon_iri: str
+    client: FusekiClient, conn: Conn, holon_iri: str, graphs: ReadGraphs | None = None
 ) -> str:
     """Fetch shapes whose target class matches any type of this holon.
 
@@ -418,8 +600,13 @@ async def _boundary_shapes(
     persona_scope's SCOPED_ROLES, and a persona having a different
     validation boundary than everyone else isn't a thing this system
     models, so there's no scope argument to thread through here.
+
+    ``graphs`` is a catalogued holon's read graphs: its types come from its
+    scene scope and its shapes from its own and referenced shape graphs plus the
+    dataset shapes graph. ``None`` reads the dataset-wide graphs, unchanged.
     """
-    query = f"""{_PREFIXES}
+    if graphs is None:
+        query = f"""{_PREFIXES}
 PREFIX sh: <http://www.w3.org/ns/shacl#>
 
 CONSTRUCT {{ ?shape ?p ?o . }}
@@ -429,6 +616,15 @@ WHERE {{
     ?shape sh:targetClass ?class ;
            ?p ?o .
   }}
+}}"""
+    else:
+        query = f"""{_PREFIXES}
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+
+CONSTRUCT {{ ?shape ?p ?o . }}
+WHERE {{
+  {in_graphs(graphs.state, f"<{holon_iri}> rdf:type ?class .", "gs")}
+  {in_graphs(graphs.shapes, "?shape sh:targetClass ?class ; ?p ?o .", "gh")}
 }}"""
     try:
         return await client.construct(conn, query)

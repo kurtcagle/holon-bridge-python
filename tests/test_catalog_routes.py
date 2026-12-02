@@ -9,6 +9,7 @@ by one request is genuinely there for the next.
 from __future__ import annotations
 
 import pytest
+from rdflib import Literal, URIRef
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -409,3 +410,41 @@ def test_without_a_holon_nothing_about_post_holon_changes(client, store):
     assert len(store.graph("urn:ex:frontmatter-graph")) == 1
     # And with no graph at all it is still refused.
     assert push(client).status_code == 400
+
+
+# --- GET /graphs annotates graphs a holon owns --------------------------------
+
+
+async def test_graph_listing_annotates_owned_graphs(client, store, conn):
+    entry = await hc.create_entry(store, conn, slug="todo", guid="11111111-2222-4333-8444-555555555555")
+    scene = entry.own("scene")[0]
+    store.ds.graph(URIRef(scene)).add((URIRef("urn:ex:a"), URIRef("urn:ex:p"), Literal("x")))
+    store.ds.graph(URIRef(conn.holons_graph)).add((URIRef("urn:ex:b"), URIRef("urn:ex:p"), Literal("y")))
+
+    from holonbridge.routes import graphs as graph_routes
+
+    app = FastAPI()
+    app.include_router(graph_routes.router)
+    app.dependency_overrides[require_conn] = lambda: conn
+    app.dependency_overrides[get_client] = lambda: store
+    http = TestClient(app)
+
+    listing = {g["graph"]: g for g in http.get("/graphs").json()["graphs"]}
+    assert listing[scene]["holon"] == entry.holon
+    assert listing[scene]["holonRole"] == "scene"
+    assert listing[scene]["graphStatus"] == "active"
+    assert listing[conn.catalog_graph]["holonRole"] == "catalog"
+    # an unowned dataset-wide graph is listed exactly as before
+    assert set(listing[conn.holons_graph]) == {"graph", "triples"}
+
+
+async def test_graph_listing_is_unchanged_without_a_catalog(store, conn):
+    store.ds.graph(URIRef(conn.holons_graph)).add((URIRef("urn:ex:b"), URIRef("urn:ex:p"), Literal("y")))
+    from holonbridge.routes import graphs as graph_routes
+
+    app = FastAPI()
+    app.include_router(graph_routes.router)
+    app.dependency_overrides[require_conn] = lambda: conn
+    app.dependency_overrides[get_client] = lambda: store
+    body = TestClient(app).get("/graphs").json()
+    assert body["graphs"] == [{"graph": conn.holons_graph, "triples": 1}]
