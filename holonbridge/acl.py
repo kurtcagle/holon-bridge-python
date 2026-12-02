@@ -648,6 +648,22 @@ class GraphAnalysis:
         return self.refs | self.replace_refs
 
 
+#: Graph names the *engine* reserves, not graphs anyone created. Jena's
+#: ``urn:x-arq:UnionGraph`` is the union of every named graph and
+#: ``urn:x-arq:DefaultGraph`` the default graph; ``GRAPH <urn:x-arq:UnionGraph>
+#: { ?s ?p ?o }`` reads every graph in the dataset, the audit graph and other
+#: people's private graphs included. To the per-graph checks below such a name is
+#: an ordinary IRI that belongs to no persona, which is "org ground truth,
+#: always readable", so it was cleared for any identified caller. Matched by
+#: prefix and case-insensitively: the family is the point, not two spellings.
+ENGINE_GRAPH_PREFIX = "urn:x-arq:"
+
+
+def is_engine_graph(iri: str) -> bool:
+    """Whether ``iri`` is a graph name the store itself reserves."""
+    return iri.strip().lower().startswith(ENGINE_GRAPH_PREFIX)
+
+
 class _Collector:
     def __init__(self) -> None:
         self.refs: set[str] = set()
@@ -663,6 +679,9 @@ class _Collector:
 
         if isinstance(value, URIRef):
             (self.replace_refs if wholesale else self.refs).add(str(value))
+            if is_engine_graph(str(value)):
+                # Reaches graphs it does not name: dynamic, same as GRAPH ?g.
+                self.dynamic = True
         elif value == "DEFAULT":
             self.default_write = True
         else:  # a Variable, "ALL", "NAMED", or anything we do not recognise
@@ -752,6 +771,11 @@ def analyse_graph_refs(sparql_text: str) -> GraphAnalysis | None:
     that as "deny", never as "nothing to check". A query this module cannot
     read is not evidence it's safe.
 
+    CHANGED 2026-12-02: a reference to an engine-reserved graph name
+    (``urn:x-arq:UnionGraph``, ``urn:x-arq:DefaultGraph``; see
+    :func:`is_engine_graph`) sets ``dynamic``. It reads graphs it does not name,
+    and was previously cleared as an ordinary, always-readable IRI.
+
     CHANGED 2026-09-30: this used to be ``extract_graph_refs`` alone, which saw
     only ``GRAPH <iri>`` clauses, SERVICE targets and INSERT/DELETE quads. It
     reported *no graphs at all* for ``GRAPH ?g`` (however ?g was bound),
@@ -791,7 +815,11 @@ def analyse_graph_refs(sparql_text: str) -> GraphAnalysis | None:
         pass
 
     fallback = _fallback_graph_refs(sparql_text)
-    return None if fallback is None else GraphAnalysis(refs=frozenset(fallback))
+    if fallback is None:
+        return None
+    return GraphAnalysis(
+        refs=frozenset(fallback), dynamic=any(is_engine_graph(iri) for iri in fallback)
+    )
 
 
 def extract_graph_refs(sparql_text: str) -> set[str] | None:

@@ -208,11 +208,13 @@ Sizes are relative (S, M, L), not time estimates.
 
    This is a gap in the existing graph-level ACL, not something the catalog
    introduced, but it would let any identified caller read every holon's graphs
-   whatever the catalog says, so it has to be closed before holon-scoped read
-   gating (Phase 5) means anything. Treat any `urn:x-arq:` graph reference as dynamic
-   (admin-only for reads, refused for updates), the way `GRAPH ?g` already is. Other
-   read surfaces (`GET /graph`, `/graph-op`, the Fluree lane) were **not** checked
-   for the same names.
+   whatever the catalog says, so it had to be closed before holon-scoped read
+   gating (Phase 5) means anything. **Fixed** (PR #117): any `urn:x-arq:` graph
+   reference is now a dynamic reference, admin-only for reads and refused to
+   everyone for updates, the way `GRAPH ?g` already was. It covers `GRAPH`, `FROM`,
+   `FROM NAMED`, `WITH`, the update verbs, the RDF 1.2 fallback scan and `GET /graph`
+   (which goes through the same check). `/graph-op` and the Fluree lane were **not**
+   checked separately, and Fluree may have reserved graph names of its own.
 2. **Baseline.** 2146 passed, 217 skipped, 0 failed before Phase 1.
 3. **D1 to D8** are the decisions in section 3 of this document.
 
@@ -385,7 +387,7 @@ catalog-less dataset unchanged.
 
 ## 8. Risks and things I did not verify
 
-- **Default graph.** Checked live (Phase 0): not a union on any of the seven datasets. The union is still reachable by name through `urn:x-arq:UnionGraph`, which the ACL clears. See Phase 0.
+- **Default graph.** Checked live (Phase 0): not a union on any of the seven datasets. The union was reachable by name through `urn:x-arq:UnionGraph`, which the ACL cleared; fixed in PR #117. See Phase 0.
 - **Locking.** The write lock is in-process only; several bridge processes on one
   dataset are still uncovered, as today.
 - **Fluree.** Named-graph handling and the per-ledger endpoints need their own
