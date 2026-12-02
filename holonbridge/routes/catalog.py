@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from .. import audit
 from .. import holon_catalog as hc
+from .. import holon_extract as hx
 from ..acl import check_write
 from ..deps import AnimusDep, ClientDep, ConnDep
 from ..fuseki import FusekiError
@@ -80,6 +81,30 @@ class ReadAccessRequest(BaseModel):
             "or a holder of a read delegation naming a graph may read the holon's graphs. "
             "false: readable as any other graph is (the default)."
         ),
+    )
+
+
+class ExtractRequest(BaseModel):
+    slug: str = Field(..., description="Slug of the new holon (same rules as create).")
+    subjects: list[str] = Field(
+        ...,
+        min_length=1,
+        max_length=hx.MAX_SUBJECTS,
+        description=(
+            "IRIs of the subjects to move out of the parent. Every triple with one of "
+            "them as subject moves from the parent's own scene graphs to the new holon's "
+            "first scene graph; their fluent ledger entries move from the parent's fluent "
+            "graphs to the new holon's first fluent graph. IRIs are unchanged."
+        ),
+    )
+    label: str | None = Field(default=None, description="Human-readable label for the new holon.")
+    roles: list[str] = Field(
+        default_factory=lambda: list(hc.DEFAULT_ROLES),
+        description="Roles to declare for the new holon; must include 'scene'.",
+    )
+    inherit_references: bool = Field(
+        default=True,
+        description="Copy the parent's graph references to the new holon (default), so the subjects are read in the same context.",
     )
 
 
@@ -164,6 +189,40 @@ async def create_entry(
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
     return _with_scope(entry)
+
+
+@router.post("/holon/{holon:path}/extract", status_code=status.HTTP_201_CREATED)
+async def extract_holon(
+    holon: str, body: ExtractRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
+) -> dict:
+    """Move a set of subjects out of a catalogued holon into a new, subordinate one.
+    Administrators only.
+
+    The new holon's entry, the move and the containment links are one SPARQL Update,
+    so they succeed or fail together. The new holon is ``isPartOf`` the parent and
+    each moved subject ``isPartOf`` the new holon; subjects keep their IRIs. It inherits
+    the parent's read restriction. Refused (409) if a moved subject has a blank-node
+    object, 404 if the parent owns no description of a subject. See
+    :mod:`holonbridge.holon_extract` for what is and is not moved.
+    """
+    await _require_catalog_writer(conn, client, animus)
+    try:
+        done = await hx.extract(
+            client,
+            conn,
+            holon,
+            slug=body.slug,
+            subjects=body.subjects,
+            label=body.label,
+            roles=body.roles,
+            inherit_references=body.inherit_references,
+        )
+    except hc.CatalogError as exc:
+        raise _refused(exc) from exc
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    audit.annotate(graphs=[conn.catalog_graph, *done.holon.scope_graphs()])
+    return {**done.as_dict(), "entry": _with_scope(done.holon)}
 
 
 @router.post("/holon/{holon:path}/read-access")

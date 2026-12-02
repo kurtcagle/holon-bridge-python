@@ -100,6 +100,38 @@ async def retire_holon_graph(graph: str) -> dict:
 
 
 @mcp.tool()
+async def extract_catalog_holon(
+    holon: str,
+    slug: str,
+    subjects: list[str],
+    label: str | None = None,
+    roles: list[str] | None = None,
+    inherit_references: bool = True,
+) -> dict:
+    """Move a set of subjects out of a catalogued holon into a new, subordinate
+    holon. Administrator-only.
+
+    Every triple with one of ``subjects`` as its subject moves from the parent's own
+    scene graphs into the new holon's first scene graph, and the fluent ledger entries
+    of any of them move from the parent's fluent graphs into the new holon's fluent
+    graph. Subject IRIs do not change. In the same single update the new holon is
+    catalogued and linked: it is ``isPartOf`` the parent, and each moved subject is
+    ``isPartOf`` it. The new holon inherits the parent's read restriction and, unless
+    ``inherit_references`` is false, a copy of its references.
+
+    Refused if a subject has a blank-node object (nothing is moved), if the parent has
+    no description of a subject, or if the slug is taken. Not done: renaming, moving
+    event/shape graphs, firing fluent triggers, leaving a portal behind.
+    """
+    body: dict = {"slug": slug, "subjects": subjects, "inherit_references": inherit_references}
+    if label is not None:
+        body["label"] = label
+    if roles is not None:
+        body["roles"] = roles
+    return await _call("POST", f"/catalog/holon/{_path(holon)}/extract", json_body=body)
+
+
+@mcp.tool()
 async def set_holon_read_access(holon: str, restricted: bool) -> dict:
     """Restrict (``restricted=True``) or reopen reads of a catalogued holon's
     graphs. Administrator-only.
