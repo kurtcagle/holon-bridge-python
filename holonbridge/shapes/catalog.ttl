@@ -1,0 +1,96 @@
+## Reference SHACL shapes for the holon catalog (the `catalog` graph role).
+##
+## Push into a dataset's own `shacl` graph (conn.shapes_graph) and validate the
+## catalog graph (conn.catalog_graph) against them. Seeded into new datasets
+## with the other bundled shapes (dataset_create.BUNDLED_SHAPES).
+##
+## These shapes target holon:CatalogEntry, NOT holon:Holon. Bundled shapes apply
+## dataset-wide, and a plain holon:Holon in a scene graph is not a catalogued
+## holon: targeting holon:Holon would demand a slug and a scene graph of every
+## existing holon in every existing dataset. A catalog entry is the catalog
+## graph's own record *about* a holon, so it gets its own class.
+##
+## Every constraint here is local to the one graph being validated. Jena's
+## /shacl?graph= flattens graph-crossing sh:SPARQLConstraints, which
+## holonbridge.shacl rejects loudly, so nothing below reaches outside the
+## catalog graph.
+##
+## The "a graph may be owned by at most one holon" constraint excludes the
+## $this-equals-?other case on purpose: one holon may declare one graph under
+## two roles (event + fluent over the same graph is the legacy shape, plan D8).
+
+@prefix holon: <https://w3id.org/holon/> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh:    <http://www.w3.org/ns/shacl#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+@prefix owl:   <http://www.w3.org/2002/07/owl#> .
+
+<urn:holon:catalog-shapes> a owl:Ontology ;
+    sh:declare [ sh:prefix "holon" ; sh:namespace "https://w3id.org/holon/"^^xsd:anyURI ] .
+
+holon:CatalogEntryShape a sh:NodeShape ;
+    rdfs:comment "A catalogued holon: one slug, at least one scene graph, and no graph shared with another holon."@en ;
+    sh:targetClass holon:CatalogEntry ;
+    sh:property [
+        sh:path holon:slug ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:pattern "^[a-z0-9]+(-[a-z0-9]+)*$" ;
+        sh:message "a catalogued holon needs exactly one slug of lowercase letters, digits and single hyphens"@en
+    ] ;
+    sh:property [
+        sh:path holon:hasSceneGraph ;
+        sh:minCount 1 ;
+        sh:message "a catalogued holon needs at least one scene graph"@en
+    ] ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:prefixes <urn:holon:catalog-shapes> ;
+        sh:message "a graph may be owned by at most one holon"@en ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this (holon:hasShapeGraph|holon:hasSceneGraph|holon:hasEventGraph|holon:hasFluentGraph|holon:hasNamedQueryGraph|holon:hasReactorGraph) ?value .
+                ?other (holon:hasShapeGraph|holon:hasSceneGraph|holon:hasEventGraph|holon:hasFluentGraph|holon:hasNamedQueryGraph|holon:hasReactorGraph) ?value .
+                FILTER (?other != $this)
+            }"""
+    ] .
+
+holon:HolonGraphShape a sh:NodeShape ;
+    rdfs:comment "A graph a catalogued holon owns: a positive order and an active/retired status."@en ;
+    sh:targetClass holon:HolonGraph ;
+    sh:property [
+        sh:path holon:graphOrder ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1
+    ] ;
+    sh:property [
+        sh:path holon:graphStatus ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "active" "retired" )
+    ] .
+
+holon:GraphReferenceShape a sh:NodeShape ;
+    rdfs:comment "An explicit inheritance edge: which graph, inherited as which role, in what order."@en ;
+    sh:targetClass holon:GraphReference ;
+    sh:property [
+        sh:path holon:referencedGraph ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI
+    ] ;
+    sh:property [
+        sh:path holon:inheritedRole ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "shape" "scene" "event" "fluent" "named-query" "reactor" "ontology" "taxonomy" )
+    ] ;
+    sh:property [
+        sh:path holon:referenceOrder ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1
+    ] .

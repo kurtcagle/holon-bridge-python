@@ -26,7 +26,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
-from . import audit, delegation
+from . import audit, delegation, holon_catalog
 
 # A query function: given a SPARQL SELECT/ASK string, return SPARQL-JSON
 # bindings (the same shape python's own FusekiClient.select already returns).
@@ -440,6 +440,12 @@ async def check_write(
     # admins included -- so this comes before the admin bypass.
     if audit.is_audit_graph(target, holons_graph):
         return AclDecision(False, "the audit graph is written only by the bridge itself", person)
+    if holon_catalog.is_catalog_graph(target, holons_graph):
+        if await is_admin(query_fn, holons_graph, person=person):
+            return AclDecision(True, "admin role bypass", person)
+        return AclDecision(
+            False, "the holon catalog is writable only by administrators and the bridge", person
+        )
     if await is_admin(query_fn, holons_graph, person=person):
         return AclDecision(True, "admin role bypass", person)
     grant_target = (
@@ -508,6 +514,12 @@ async def check_replace(
     confers nothing on this path."""
     if audit.is_audit_graph(target, holons_graph):
         return AclDecision(False, "the audit graph is written only by the bridge itself", person)
+    if holon_catalog.is_catalog_graph(target, holons_graph):
+        if await is_admin(query_fn, holons_graph, person=person):
+            return AclDecision(True, "admin role bypass", person)
+        return AclDecision(
+            False, "the holon catalog is writable only by administrators and the bridge", person
+        )
     if await is_admin(query_fn, holons_graph, person=person):
         return AclDecision(True, "admin role bypass", person)
     grant_target = (
