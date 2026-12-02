@@ -194,6 +194,8 @@ async def create_holon(
     mode: str = "merge",
     reduction_rule_id: str | None = None,
     force_shrink: bool = False,
+    holon: str | None = None,
+    role: str | None = None,
 ) -> dict:
     """Create or merge into a holon from a DataBook message.
 
@@ -210,20 +212,29 @@ async def create_holon(
     ``mode``, ``reduction_rule_id`` -- means exactly what it means on
     ``push_turtle``, because both call the same gated write path on the
     bridge.
+
+    To write into a catalogued holon, name it with ``holon`` (IRI or slug)
+    and pick the graph by ``role`` ('scene', 'shape', 'event', 'fluent',
+    'named-query' or 'reactor'): the target is the holon's first active graph
+    for that role. Or name ``graph_iri`` (or use the DataBook's
+    ``graph.named_graph``) and it must be a graph that holon owns. A write
+    that cannot be placed in the holon is refused, never redirected to a
+    dataset-wide graph. See ``list_catalog_holons``.
     """
-    return await _call(
-        "POST",
-        "/holon",
-        json_body={
-            "databook": databook,
-            "block_id": block_id,
-            "graph_iri": graph_iri,
-            "shapes_graph": shapes_graph,
-            "mode": mode,
-            "reduction_rule_id": reduction_rule_id,
-            "force_shrink": force_shrink,
-        },
-    )
+    body = {
+        "databook": databook,
+        "block_id": block_id,
+        "graph_iri": graph_iri,
+        "shapes_graph": shapes_graph,
+        "mode": mode,
+        "reduction_rule_id": reduction_rule_id,
+        "force_shrink": force_shrink,
+    }
+    if holon is not None:
+        body["holon"] = holon
+    if role is not None:
+        body["role"] = role
+    return await _call("POST", "/holon", json_body=body)
 
 
 @mcp.tool()

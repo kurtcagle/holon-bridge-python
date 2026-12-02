@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.2.0
+version: 0.3.0
 created: 2026-12-01
 updated: 2026-12-02
 author:
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phase-1-implemented
+status: phases-1-2-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -220,23 +220,49 @@ Sizes are relative (S, M, L), not time estimates.
   behaviour); a lint-style test that nothing outside `conn.py` and
   `holon_catalog.py` builds a holon graph IRI from a string.
 
-### Phase 2 — Create and write path (M)
+### Phase 2 — Create and write path (M) — implemented
 
-- New `routes/catalog.py` and `holonbridge_mcp/tools/catalog.py` (register in
-  `tools/__init__.py`): `POST /catalog/holon` (mint, write the entry and declare its graphs
-  in one SPARQL Update under the write lock, so creation is atomic), `GET
-  /catalog/holons`, `GET /catalog/holon/{id}`, add and retire graph, add
-  reference.
-- `routes/holon_routes.py`: `POST /holon` accepts `holon` and `role` and resolves
-  the target graph from the catalog; `graph_iri` still works.
+Shipped:
+
+- `routes/catalog.py` and `holonbridge_mcp/tools/catalog.py`: `POST /catalog/holon`
+  (mint, write the entry and declare its graphs in one SPARQL Update under the write
+  lock, so creation is atomic), `GET /catalog/holons`, `GET /catalog/holon/{id}` (IRI or
+  slug, with the read scope per role), `POST /catalog/holon/{id}/graph`,
+  `POST /catalog/graph/retire`, `POST` and `DELETE /catalog/holon/{id}/reference`.
+  Reads are open to any identified caller (D7). Every change goes through
+  `acl.check_write` on the catalog graph, which allows administrators only, and is
+  audited as a mutation of that graph. The gate is one function,
+  `_require_catalog_writer`, so letting ordinary callers create holons later is a
+  one-place change.
+- `POST /holon` (MCP `create_holon`) accepts `holon` and `role`. `role` alone picks the
+  holon's first active graph for that role and beats the DataBook's own
+  `graph.named_graph`; a named graph must be one the holon owns. A holon that is not
+  catalogued is a 404, and a write that cannot be placed in the holon (no active graph
+  for the role, retired graph, graph owned by someone else, role/graph mismatch) is
+  refused. It is never redirected to a dataset-wide graph. Without `holon` nothing
+  changes.
 - `acl.py`: `check_write` and `check_replace` also accept a holon-level grant
-  (`<holon> holon:grantsWrite|grantsReplace <person>`) when `owner_of(target)`
-  returns a holon. Delegations keep their current graph-level behaviour.
-- `ingest.write_turtle_to_graph`: default shapes graph resolved through the
-  owner, falling back to `conn.shapes_graph`.
-- `write_lock.py`: add a holon-scoped key variant; leave `for_conn` as is.
-- Tests: ACL (holon-level grant, no implied replace), ingest default-shapes
-  resolution, atomic creation.
+  (`<holon> holon:grantsWrite|grantsReplace <person>`) when a catalogued holon owns the
+  target. Ownership is read from the catalog graph on every call, never from the cached
+  snapshot, because an authorisation decision must not be a minute stale. A holon-level
+  grant covers graphs added later, `grantsWrite` still implies no replace, and the
+  catalog graph itself stays administrator-only whatever grants exist. Delegations keep
+  their graph-level behaviour.
+
+Moved out of Phase 2, with reasons:
+
+- **Default shapes graph resolved through the owner** moves to Phase 4. Validation takes
+  one shapes-graph IRI, and a holon can have several own and referenced shape graphs.
+  Resolving to one of them would silently drop the dataset's bundled shapes (identity,
+  delegation, fluent) from every write into that holon. It needs a merged-shapes
+  mechanism first, so until then writes into a catalogued holon validate against
+  `conn.shapes_graph`, exactly as before.
+- **Holon-scoped write lock** moves with it. Nothing takes it until ingest does, so
+  adding an unused lock key now would be dead code. Catalog writes already take the
+  dataset lock.
+
+Not added: a route to manage holon-level grants. They are triples in the holons graph,
+written by administrators the same way graph-level grants are.
 
 ### Phase 3 — Read path (M)
 
