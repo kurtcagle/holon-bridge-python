@@ -8,7 +8,7 @@ same concept differently — see the named-query module for why that matters.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 Props = dict[str, list[str]]
 
@@ -55,3 +55,22 @@ def pick_all(props: Mapping[str, list[str]], names: tuple[str, ...]) -> list[str
 
 def truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in {"true", "1", "yes"}
+
+
+def in_graphs(graphs: "Sequence[str]", body: str, var: str = "g") -> str:
+    """A SPARQL pattern matching ``body`` in any one of ``graphs``.
+
+    Emits ``VALUES ?var { <a> <b> } GRAPH ?var { body }``. Each call needs its
+    own ``var`` when a query uses several, and the body is matched inside one
+    graph at a time, so a join that must span graphs needs separate calls.
+
+    The graph IRIs are interpolated, so they must never come from a request.
+    Callers pass IRIs the bridge built itself (``Conn`` methods) or read from
+    the holon catalog. An IRI containing characters that cannot appear in a
+    SPARQL IRI reference is refused rather than escaped.
+    """
+    for iri in graphs:
+        if any(ch in iri for ch in ' <>"{}|^`\\\n\r\t'):
+            raise ValueError(f"not a safe graph IRI: {iri!r}")
+    values = " ".join(f"<{iri}>" for iri in graphs)
+    return f"VALUES ?{var} {{ {values} }}\n  GRAPH ?{var} {{ {body} }}"

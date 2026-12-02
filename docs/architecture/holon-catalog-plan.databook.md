@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.3.0
+version: 0.4.0
 created: 2026-12-01
 updated: 2026-12-02
 author:
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phases-1-2-implemented
+status: phases-1-3-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -287,20 +287,59 @@ Moved out of Phase 2, with reasons:
 Not added: a route to manage holon-level grants. They are triples in the holons graph,
 written by administrators the same way graph-level grants are.
 
-### Phase 3 — Read path (M)
+### Phase 3 — Read path (M) — implemented
 
-- `persona_scope.resolve_scope_graphs`: optional `holon` argument; own graphs
-  then references, each `ScopedGraph` carrying a `source` (own or referenced)
-  next to `role`.
-- `holon.py`: `as_of_query`, `_list_mode_fluents`, `_boundary_shapes` take graph
-  lists, via a small helper in `rdfutil.py` that emits `VALUES ?g { ... } GRAPH ?g`
-  blocks. These variable graph positions are bridge-generated from catalog data,
-  never from a request, so they do not conflict with the fail-closed rule for raw
-  SPARQL. The frontmatter reports the holon's graphs and a `catalog` block.
-- `routes/holon_routes.py` (`GET /holon`): use the catalog when the holon is
-  catalogued, the legacy path otherwise. `routes/graphs.py` (`GET /graphs`):
-  annotate each graph with owner and role.
-- Tests: extend the patterns in `test_get_holon_asof.py`.
+`GET /holon` (and MCP `get_holon`) reads a catalogued holon from its own and referenced
+graphs. A holon with no catalog entry, and the implicit root, take the dataset-wide path
+unchanged: `tests/test_legacy_read_queries_golden.py` compares every query that path emits
+against strings captured before this change.
+
+- `persona_scope.resolve_scope_graphs(..., holon=)` replaces only the ground-truth tier. The
+  persona tiers are dataset-level and stay above it. A catalogued holon has no separate
+  structural graph, so its `scene` graphs stand in the `holons` role. `ScopedGraph` gains a
+  `source` (`own`, `referenced`, or `None` for every other graph).
+- Ranks inside the holon tier: every own graph shares one rank, so content spread over several
+  scene graphs reads as their union; each referenced graph then takes its own lower rank in
+  reference order, so the holon overrides what it inherits (per predicate, as for personas).
+- `holon.py`: `as_of_query`, `_list_mode_fluents` and `_boundary_shapes` take a `ReadGraphs`
+  (built by `read_graphs` from the catalog entry) and emit `VALUES ?g { ... } GRAPH ?g { ... }`
+  blocks through `rdfutil.in_graphs`, which refuses an IRI that could not sit in a SPARQL IRI
+  reference. The graphs come from the catalog, never from a request, so this does not conflict
+  with the fail-closed rule for raw SPARQL. Each triple pattern of a join is matched in any one
+  of the graphs, so a fluent's type and the link that attaches it may sit in different scene
+  graphs.
+- Fluent history is read through the `fluent` role (D8): for a legacy holon that is the events
+  graph, for a catalogued holon its own and referenced `fluent` graphs.
+- Predicate discovery reads the ontology graphs the holon references, then the dataset ontology
+  as the shared baseline. Boundary shapes come from the holon's own and referenced shape graphs,
+  then the dataset shapes graph. The baseline stays visible so a holon that references nothing
+  still sees the core vocabulary.
+- The frontmatter of a catalogued projection has a `catalog` block (the entry, plus `readScope`
+  per role marking each graph own or referenced), and its `graph` block lists the graphs.
+  `graph.named_graph` and `scene_graph` are kept, both set to the holon's first active own scene
+  graph, because `POST /holon` reads `graph.named_graph` to find a write target from a projection.
+- `GET /graphs` marks each graph a holon owns with `holon`, `holonRole` and `graphStatus`, and
+  marks the catalog graph `holonRole: catalog`. Unowned graphs are listed exactly as before.
+- `GET /holon` resolves `iri` through the catalog, so a slug works too.
+
+Limits to know about, none fixed here:
+
+- **Inbound neighbours stay inside the holon's scope.** A child asserts `isPartOf` in its own
+  graphs, so a catalogued parent finds a child only if the child's triple is in a graph the
+  parent reads. Children that live in other holons' graphs are not listed. Reading across
+  holons would widen what a caller can see beyond what the holon encapsulates; that is a
+  decision for Phase 5's read gating, not an accident of this query.
+- **References are not transitive.** A holon sees the graphs it references, not what those
+  graphs' owners reference.
+- **A predicate chain must sit in one ontology graph.** `rdfs:subPropertyOf*` runs inside one
+  graph at a time, the same limit as Jena's SHACL flattening. A sub-property declared next to
+  its root in one graph works; a chain that crosses graphs does not.
+- **Lifecycle is still dataset-wide.** `read_state` and the tombstone filter read the dataset
+  holons and scene graphs, so a catalogued holon reads as Active and tombstoned neighbours are
+  not hidden. It moves with the write path in Phase 4.
+- As-of reads are still ground truth only, as before.
+- Tested on rdflib with the default graph not a union; no live Jena run of the catalogued
+  queries.
 
 ### Phase 4 — Fluent and validation (L)
 
@@ -368,7 +407,7 @@ is the precedent for a multi-step change with an undo.
 
 1. Phase 0 DataBook, then Phase 1.
 2. Phase 2.
-3. Phase 3.
+3. Phase 3 (done).
 4. Phase 4.
 5. Phase 5.
 6. Phase 8, Phase 7 documentation, Phase 6 last.

@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.42
+version: 1.0.43
 created: 2026-09-27
 updated: 2026-12-02
 author:
@@ -45,6 +45,21 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-02 (a catalogued holon is read from its own graphs)
+
+- **`GET /holon` and `get_holon` read a catalogued holon from its own and referenced graphs.** The
+  holon's scene graphs (own first, then referenced) replace the dataset-wide holons and scene
+  graphs as ground truth; persona overlays still sit above them. A holon whose content spans
+  several scene graphs reads as their union, and what it inherits through a reference is
+  overridden by its own value for the same predicate. As-of reads take fluent history from the
+  holon's `fluent` graphs, the list-mode guard and boundary shapes use its graphs, and the
+  frontmatter reports them under `catalog`. A holon with no catalog entry reads exactly as
+  before.
+- **`GET /graphs` marks graphs a holon owns** with `holon`, `holonRole` and `graphStatus`.
+- **Not yet:** children held in other holons' graphs are not listed as neighbours, lifecycle is
+  still read from the dataset-wide graphs, and writes into a catalogued holon still validate
+  against the dataset shapes graph (Phase 4).
 
 ### 2026-12-02 (any caller could read every graph through Jena's union graph name)
 
@@ -966,6 +981,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-02-d a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "A catalogued holon is read from its own and referenced graphs" ;
+    dcterms:description "persona_scope.resolve_scope_graphs takes an optional catalogued holon and replaces only the ground-truth tier with the holon's scene graphs: own graphs share one rank (their union), each referenced graph takes its own lower rank in reference order, and persona tiers stay above. ScopedGraph gains source (own, referenced or None). holon.py as_of_query, _list_mode_fluents and _boundary_shapes take a ReadGraphs built from the catalog and emit VALUES ?g GRAPH ?g blocks via rdfutil.in_graphs, which refuses an unsafe IRI; fluent history is read through the fluent role, predicate discovery reads referenced ontology graphs plus the dataset ontology, and boundary shapes read own and referenced shape graphs plus the dataset shapes graph. get_holon frontmatter gains a catalog block and a graph.graphs list; graph.named_graph and scene_graph stay, set to the holon's first own scene graph. GET /holon resolves the IRI through the catalog (a slug works); GET /graphs annotates owned graphs. A holon with no catalog entry and the implicit root emit byte-identical queries, pinned by a golden file captured before the change. Known limits: inbound neighbours held in other holons' graphs are not listed, references are not transitive, a predicate chain must sit in one ontology graph, lifecycle still reads the dataset-wide graphs, as-of is ground truth only. Tested on rdflib with a non-union default graph, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-02-c a hb:ReleaseNote ;
     dcterms:date "2026-12-02"^^xsd:date ;
