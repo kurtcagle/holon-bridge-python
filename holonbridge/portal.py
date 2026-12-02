@@ -82,7 +82,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Sequence
 
 from . import shacl as shacl_mod
 from .conn import Conn
@@ -91,6 +91,7 @@ from .fluent_transaction import FluentOp, TransactionResult, update_fluents
 from .fluent_trigger_action import FluentActionInvalid, bind_action, parse_rows
 from .fuseki import FusekiClient, FusekiError
 from .named_queries import load_named_queries
+from .rdfutil import graph_clause
 from .turtle import literal
 
 log = logging.getLogger("holonbridge.portal")
@@ -311,12 +312,27 @@ async def load_portals(
 # --- governing a property -------------------------------------------------------
 
 
-async def governing_portals(client: FusekiClient, conn: Conn, fluent: str) -> list[str]:
+async def governing_portals(
+    client: FusekiClient,
+    conn: Conn,
+    fluent: str,
+    state_graphs: Sequence[str] | None = None,
+) -> list[str]:
     """Ids of the portals that govern ``fluent``, i.e. whose position property is
-    the fluent's. Non-empty means only a crossing may change it."""
+    the fluent's. Non-empty means only a crossing may change it.
+
+    ``state_graphs`` is where the fluent's declaration is read: a catalogued
+    holon's scene graphs, or ``None`` for the dataset holons graph. Without it a
+    fluent declared in a holon's own graph would show no property here, and the
+    check would pass a fluent a portal governs."""
+    declaration = graph_clause(
+        state_graphs if state_graphs is not None else (conn.holons_graph,),
+        f"<{fluent}> holon:fluentProperty ?prop .",
+        "gs",
+    )
     query = f"""PREFIX holon: <{HOLON_NS}>
 SELECT ?portalId WHERE {{
-  GRAPH <{conn.holons_graph}> {{ <{fluent}> holon:fluentProperty ?prop . }}
+  {declaration}
   GRAPH <{conn.graph("portals")}> {{
     ?portal a <{HB_NAMESPACE}{PORTAL_CLASS}> ;
             <{HB_NAMESPACE}positionProperty> ?prop ;

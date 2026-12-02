@@ -38,6 +38,16 @@ This route now does too, with the same ``error``/``message`` body the other
 fluent refusals use. Nothing of the transition was written (an attempt that
 loses writes neither half of it), so the caller can simply retry.
 
+CHANGED 2026-12-02 (holon catalog, Phase 4): both update routes and the prior-value
+route take an optional ``holon`` (IRI or slug). Naming a catalogued holon writes its
+fluents in the holon's own graphs -- the ledger entry into its first active ``fluent``
+graph, the current value into its first active ``scene`` graph -- and the caller needs a
+write grant on those two graphs (or a holon-level grant) plus ``sequences``. A holon that
+is not catalogued is a 404, and one with no active graph for a role is refused (409); a
+write is never redirected to a dataset-wide graph. The portal-governance check reads the
+fluent's declaration from the holon's graphs, so a portal still governs it. Without
+``holon`` nothing changes.
+
 CHANGED 2026-11-17: both update routes also refuse a fluent whose holder is
 Inactive or Tombstoned (409 ``holon_inactive``), and a holon's lifecycle fluent
 itself (409 ``lifecycle_governed``). See :mod:`holonbridge.lifecycle`.
@@ -49,14 +59,23 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from .. import audit
 from .. import delegation as dg
 from ..acl import check_write
 from ..deps import AnimusDep, ClientDep, ConnDep, SettingsDep
-from ..fluent import FluentError, FluentUpdateResult, Operation, TypedValue, prior_value, update_fluent
+from .. import holon_catalog as hc
+from ..fluent import (
+    FluentError,
+    FluentGraphs,
+    FluentUpdateResult,
+    Operation,
+    TypedValue,
+    prior_value,
+    update_fluent,
+)
 from ..fluent_transaction import MAX_OPS, FluentOp, update_fluents
 from ..fuseki import FusekiError
 from ..lifecycle import write_block
@@ -80,6 +99,13 @@ class UpdateFluentRequest(BaseModel):
         ),
     )
     description: str | None = None
+    holon: str | None = Field(
+        default=None,
+        description=(
+            "IRI or slug of the catalogued holon the fluent belongs to. The change is then "
+            "written in that holon's own graphs. Omit for a dataset-wide fluent."
+        ),
+    )
     asserted_datetime: datetime | None = Field(
         default=None,
         description=(
@@ -125,6 +151,29 @@ def _safe(value: str, what: str) -> str:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=f"{what}: {exc}") from exc
 
 
+async def _resolve_graphs(client, conn, holon: str | None) -> FluentGraphs | None:
+    """The fluent graphs of ``holon``; ``None`` (dataset-wide) when no holon is named.
+
+    404 for a holon that is not catalogued, and the catalog's own status for one that
+    cannot take a write (no active graph for a role). Never a dataset-wide fallback."""
+    if not holon:
+        return None
+    try:
+        entry = await hc.resolve(client, conn, holon)
+        if entry is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail={"error": "unknown_holon", "message": f"no catalogued holon {holon!r}"},
+            )
+        return FluentGraphs.for_holon(conn, entry)
+    except hc.CatalogError as exc:
+        raise HTTPException(
+            exc.status, detail={"error": exc.code, "message": str(exc)}
+        ) from exc
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+
+
 @router.post("/update")
 async def update(
     body: UpdateFluentRequest,
@@ -155,7 +204,9 @@ async def update(
             ),
         )
 
-    graphs = [conn.graph("events"), conn.scene_graph, conn.graph("sequences")]
+    fluent_graphs = await _resolve_graphs(client, conn, body.holon)
+    fg = fluent_graphs or FluentGraphs.legacy(conn)
+    graphs = [fg.ledger, fg.scene, conn.graph("sequences")]
     digest, size = audit.payload_digest(json.dumps(body.model_dump(mode="json"), sort_keys=True))
     audit.annotate(graphs=graphs, payload_hash=digest, payload_bytes=size)
 
@@ -170,7 +221,9 @@ async def update(
             audit.annotate(reason=detail)
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=detail)
 
-    governed = await governing_portals(client, conn, fluent)
+    governed = await governing_portals(
+        client, conn, fluent, fg.state if fluent_graphs else None
+    )
     if governed:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -196,6 +249,7 @@ async def update(
             description=body.description,
             asserted_datetime=_as_utc(body.asserted_datetime),
             gate_scope=settings.fluent_gate_scope,
+            **({"graphs": fluent_graphs} if fluent_graphs else {}),
         )
     except FluentError as exc:
         raise HTTPException(
@@ -235,6 +289,13 @@ class UpdateFluentsRequest(BaseModel):
         default=None, description="Valid time for every member, as for /fluent/update."
     )
     description: str | None = Field(default=None, description="Recorded on the transaction and, unless a member has its own, on each entry.")
+    holon: str | None = Field(
+        default=None,
+        description=(
+            "IRI or slug of the catalogued holon every fluent here belongs to; the transaction is "
+            "written in that holon's own graphs. Omit for dataset-wide fluents."
+        ),
+    )
 
 
 @router.post("/update-many")
@@ -272,7 +333,9 @@ async def update_many(
             )
         )
 
-    graphs = [conn.graph("events"), conn.scene_graph, conn.graph("sequences")]
+    fluent_graphs = await _resolve_graphs(client, conn, body.holon)
+    fg = fluent_graphs or FluentGraphs.legacy(conn)
+    graphs = [fg.ledger, fg.scene, conn.graph("sequences")]
     digest, size = audit.payload_digest(json.dumps(body.model_dump(mode="json"), sort_keys=True))
     audit.annotate(graphs=graphs, payload_hash=digest, payload_bytes=size)
 
@@ -288,7 +351,9 @@ async def update_many(
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=detail)
 
     for op in ops:
-        governed = await governing_portals(client, conn, op.fluent)
+        governed = await governing_portals(
+            client, conn, op.fluent, fg.state if fluent_graphs else None
+        )
         if governed:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -311,6 +376,7 @@ async def update_many(
             description=body.description,
             asserted_datetime=_as_utc(body.asserted_datetime),
             gate_scope=settings.fluent_gate_scope,
+            **({"graphs": fluent_graphs} if fluent_graphs else {}),
         )
     except FluentError as exc:
         raise HTTPException(
@@ -333,7 +399,13 @@ async def update_many(
 
 @router.get("/{fluent_id:path}/prior")
 async def get_prior_value(
-    fluent_id: str, conn: ConnDep, client: ClientDep, animus: AnimusDep
+    fluent_id: str,
+    conn: ConnDep,
+    client: ClientDep,
+    animus: AnimusDep,
+    holon: str | None = Query(
+        default=None, description="IRI or slug of the catalogued holon the fluent belongs to."
+    ),
 ) -> dict:
     """The value this fluent held immediately before its current one --
     what a caller building a 'revert' Set would read first.
@@ -342,8 +414,11 @@ async def get_prior_value(
     read, as with ``/sparql/select``. The path parameter is validated before it
     reaches the query."""
     fluent = _safe(fluent_id, "fluent")
+    fluent_graphs = await _resolve_graphs(client, conn, holon)
     try:
-        value = await prior_value(client, conn, fluent=fluent)
+        value = await prior_value(
+            client, conn, fluent=fluent, **({"graphs": fluent_graphs} if fluent_graphs else {})
+        )
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
 

@@ -83,7 +83,7 @@ from .conn import Conn
 from .databook import Block, DataBook
 from .fuseki import FusekiClient
 from .lifecycle import read_state, read_succession
-from .holon_catalog import HolonGraphs
+from .holon_catalog import HolonGraphs, merge_unique
 from .persona_scope import ScopedGraph, build_neighbour_query, build_state_query
 from .rdfutil import in_graphs
 
@@ -135,14 +135,6 @@ class ReadGraphs:
     shapes: tuple[str, ...]
 
 
-def _dedupe(*groups: Sequence[str]) -> tuple[str, ...]:
-    seen: dict[str, None] = {}
-    for group in groups:
-        for iri in group:
-            seen.setdefault(iri, None)
-    return tuple(seen)
-
-
 def read_graphs(conn: Conn, holon: HolonGraphs | None) -> ReadGraphs | None:
     """The read graphs for ``holon``, or ``None`` for the legacy dataset-wide
     path (no catalog entry, or the implicit root)."""
@@ -151,10 +143,10 @@ def read_graphs(conn: Conn, holon: HolonGraphs | None) -> ReadGraphs | None:
     return ReadGraphs(
         state=tuple(e.iri for e in holon.read_scope("scene")),
         fluent=tuple(e.iri for e in holon.read_scope("fluent")),
-        ontology=_dedupe(
+        ontology=merge_unique(
             [e.iri for e in holon.read_scope("ontology")], [conn.ontology_graph]
         ),
-        shapes=_dedupe([e.iri for e in holon.read_scope("shape")], [conn.shapes_graph]),
+        shapes=merge_unique([e.iri for e in holon.read_scope("shape")], [conn.shapes_graph]),
     )
 
 
