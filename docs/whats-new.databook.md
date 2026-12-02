@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.40
+version: 1.0.41
 created: 2026-09-27
 updated: 2026-12-02
 author:
@@ -45,6 +45,26 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-02 (catalogued holons can be created, changed and written to)
+
+- **`/catalog` routes and MCP tools create and manage catalogued holons.** `POST /catalog/holon`
+  (`create_catalog_holon`) mints `urn:holon:{slug}-{uuid}` and declares its graphs in one
+  atomic write; `GET /catalog/holons` and `GET /catalog/holon/{id}` (`list_catalog_holons`,
+  `get_catalog_holon`) show each holon's graphs, references and read scope; graphs and references
+  are added, retired and removed through further routes (`add_holon_graph`, `retire_holon_graph`,
+  `add_holon_reference`, `remove_holon_reference`). Reads are open to any identified caller;
+  every change is administrator-only and audited. Nothing is stored for a graph until it is
+  first written to.
+- **`POST /holon` can write into a catalogued holon.** `holon` (IRI or slug) plus `role` lands the
+  DataBook in the holon's first active graph for that role; a named graph must belong to the holon.
+  A write that cannot be placed in the holon is refused, never redirected to a dataset-wide graph.
+  Without `holon` nothing changes, and writes still validate against the dataset's shapes graph.
+- **A grant on a holon covers every graph it owns.** `holon:grantsWrite` / `holon:grantsReplace` on a
+  catalogued holon allow writes and replaces on its graphs, including ones added later. Write still
+  implies no replace, and the catalog graph itself stays administrator-only whatever grants exist.
+  Plan and what moved to a later phase: `docs/architecture/holon-catalog-plan.databook.md`.
+  [PR #115](https://github.com/kurtcagle/holon-bridge-python/pull/115)
 
 ### 2026-12-02 (a dataset can carry a holon catalog)
 
@@ -932,6 +952,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-02-b a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "Catalogued holons can be created, managed and written to, with holon-level grants" ;
+    dcterms:description "New /catalog routes and MCP tools (create_catalog_holon, list_catalog_holons, get_catalog_holon, add_holon_graph, retire_holon_graph, add_holon_reference, remove_holon_reference). Reads are open to any identified caller; every change goes through check_write on the catalog graph, so it is administrator-only, and is audited as a mutation of that graph. POST /holon and create_holon accept holon and role: role picks the holon's first active graph for that role and takes precedence over the DataBook's graph.named_graph; a named graph must be one the holon owns; an uncatalogued holon is a 404; a write that cannot be placed in the holon (no active graph for the role, retired graph, other holon's graph, role mismatch) is refused and never redirected to a dataset-wide graph. check_write and check_replace accept a holon-level holon:grantsWrite or holon:grantsReplace when a catalogued holon owns the target; ownership is read from the catalog graph on every call, not the cached snapshot. A holon-level grant covers graphs added later; grantsWrite still implies no replace; the catalog graph stays administrator-only whatever grants exist. Not in this change: default shapes graph resolution through the owner and a holon-scoped write lock (both move to Phase 4; writes into a catalogued holon still validate against the dataset shapes graph), and a route to manage holon-level grants. Tested on stubs and rdflib, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/115> .
 
 hb:release-2026-12-02-a a hb:ReleaseNote ;
     dcterms:date "2026-12-02"^^xsd:date ;

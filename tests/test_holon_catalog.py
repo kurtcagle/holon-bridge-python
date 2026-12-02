@@ -651,7 +651,11 @@ def acl_query_fn(ds: Dataset):
         result = ds.query(sparql)
         if result.type == "ASK":
             return {"boolean": bool(result.askAnswer)}
-        return {"results": {"bindings": []}}
+        bindings = [
+            {str(v): {"type": "uri", "value": str(row[v])} for v in result.vars if row[v] is not None}
+            for row in result
+        ]
+        return {"results": {"bindings": bindings}}
 
     return query_fn
 
@@ -724,3 +728,106 @@ def test_only_conn_builds_holon_graph_iris():
         if path.name != "conn.py" and ":g:" in path.read_text(encoding="utf-8")
     ]
     assert offenders == []
+
+
+# --- holon-level grants -----------------------------------------------------------
+
+BOB = "urn:example:person:bob"
+HOLON_A = f"urn:holon:a-{GUID_A}"
+HOLON_B = f"urn:holon:b-{GUID_B}"
+A_SCENE = f"{HOLON_A}:g:scene:1"
+A_EVENT = f"{HOLON_A}:g:event:1"
+B_SCENE = f"{HOLON_B}:g:scene:1"
+
+CATALOG_FIXTURE = f"""
+@prefix holon: <{HOLON}> .
+<{HOLON_A}> a holon:CatalogEntry ; holon:slug "a" ;
+    holon:hasSceneGraph <{A_SCENE}> ; holon:hasEventGraph <{A_EVENT}> .
+<{HOLON_B}> a holon:CatalogEntry ; holon:slug "b" ; holon:hasSceneGraph <{B_SCENE}> .
+"""
+
+
+@pytest.fixture
+def catalogued(acl):
+    ds, query_fn = acl
+    ds.get_context(URIRef(EX_CATALOG)).parse(data=CATALOG_FIXTURE, format="turtle")
+    return ds, query_fn
+
+
+def grant(ds, subject, predicate, person=ALICE):
+    ds.get_context(URIRef(EX_HOLONS)).parse(
+        data=f"@prefix holon: <{HOLON}> . <{subject}> holon:{predicate} <{person}> .", format="turtle"
+    )
+
+
+async def test_a_holon_level_write_grant_covers_every_graph_the_holon_owns(catalogued):
+    ds, query_fn = catalogued
+    grant(ds, HOLON_A, "grantsWrite")
+    for target in (A_SCENE, A_EVENT):
+        decision = await check_write(query_fn, EX_HOLONS, person=ALICE, target=target)
+        assert decision.allowed and decision.reason == "holon-level grantsWrite"
+        assert decision.matched_grant == HOLON_A
+
+
+async def test_a_holon_level_grant_stops_at_the_holons_own_graphs(catalogued):
+    ds, query_fn = catalogued
+    grant(ds, HOLON_A, "grantsWrite")
+    for target in (B_SCENE, "urn:example:scene", "urn:example:events"):
+        assert not (await check_write(query_fn, EX_HOLONS, person=ALICE, target=target)).allowed
+
+
+async def test_a_holon_level_grant_belongs_to_the_person_it_names(catalogued):
+    ds, query_fn = catalogued
+    grant(ds, HOLON_A, "grantsWrite", person=BOB)
+    assert not (await check_write(query_fn, EX_HOLONS, person=ALICE, target=A_SCENE)).allowed
+    assert (await check_write(query_fn, EX_HOLONS, person=BOB, target=A_SCENE)).allowed
+
+
+async def test_a_holon_level_write_grant_does_not_imply_replace(catalogued):
+    ds, query_fn = catalogued
+    grant(ds, HOLON_A, "grantsWrite")
+    assert not (await check_replace(query_fn, EX_HOLONS, person=ALICE, target=A_SCENE)).allowed
+    grant(ds, HOLON_A, "grantsReplace")
+    decision = await check_replace(query_fn, EX_HOLONS, person=ALICE, target=A_SCENE)
+    assert decision.allowed and decision.reason == "holon-level grantsReplace"
+
+
+async def test_a_holon_level_replace_grant_does_not_imply_write(catalogued):
+    ds, query_fn = catalogued
+    grant(ds, HOLON_A, "grantsReplace")
+    assert not (await check_write(query_fn, EX_HOLONS, person=ALICE, target=A_SCENE)).allowed
+
+
+async def test_a_graph_added_later_is_covered_without_a_new_grant(catalogued):
+    ds, query_fn = catalogued
+    grant(ds, HOLON_A, "grantsWrite")
+    later = f"{HOLON_A}:g:scene:2"
+    ds.get_context(URIRef(EX_CATALOG)).parse(
+        data=f"@prefix holon: <{HOLON}> . <{HOLON_A}> holon:hasSceneGraph <{later}> .", format="turtle"
+    )
+    assert (await check_write(query_fn, EX_HOLONS, person=ALICE, target=later)).allowed
+
+
+async def test_a_per_graph_grant_still_wins_and_keeps_its_reason(catalogued):
+    ds, query_fn = catalogued
+    grant(ds, A_SCENE, "grantsWrite")
+    grant(ds, HOLON_A, "grantsWrite")
+    decision = await check_write(query_fn, EX_HOLONS, person=ALICE, target=A_SCENE)
+    assert decision.allowed and decision.reason == "explicit grantsWrite"
+
+
+async def test_a_holon_grant_cannot_be_used_to_reach_the_catalog_itself(catalogued):
+    ds, query_fn = catalogued
+    grant(ds, HOLON_A, "grantsWrite")
+    grant(ds, HOLON_A, "grantsReplace")
+    assert not (await check_write(query_fn, EX_HOLONS, person=ALICE, target=EX_CATALOG)).allowed
+    assert not (await check_replace(query_fn, EX_HOLONS, person=ALICE, target=EX_CATALOG)).allowed
+
+
+async def test_a_grant_on_an_uncatalogued_iri_is_just_an_ordinary_grant(acl):
+    # No catalog at all: a grant that happens to look like a holon IRI covers
+    # nothing but that exact IRI, as before.
+    ds, query_fn = acl
+    grant(ds, HOLON_A, "grantsWrite")
+    assert not (await check_write(query_fn, EX_HOLONS, person=ALICE, target=A_SCENE)).allowed
+    assert (await check_write(query_fn, EX_HOLONS, person=ALICE, target=HOLON_A)).allowed

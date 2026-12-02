@@ -408,6 +408,40 @@ async def owner_of(client: FusekiClient, conn: Conn, graph: str) -> str | None:
     return (await snapshot(client, conn)).owner.get(graph)
 
 
+def pick_write_graph(
+    entry: HolonGraphs, *, role: str | None = None, graph: str | None = None
+) -> str:
+    """The graph a write for this holon should land in.
+
+    ``graph`` must be one the holon owns (and still active); ``role``, if also
+    given, must be a role the holon declared that graph under. With only
+    ``role``, the target is the holon's first active graph for it. A holon with
+    several graphs for a role is written to its first by default; naming the
+    graph is how to reach another. Never falls back to a dataset-wide graph: a
+    write that names a holon and cannot be placed in it is refused, not
+    redirected.
+    """
+    if role is not None and role not in HOLON_ROLES:
+        raise CatalogError("bad_role", f"unknown holon role {role!r}; expected from {list(HOLON_ROLES)}")
+    if graph:
+        owned = [g for g in entry.graphs if g.iri == graph]
+        if not owned:
+            raise CatalogError("not_owned", f"{graph} is not a graph of {entry.holon}")
+        if role is not None and not any(g.role == role for g in owned):
+            raise CatalogError("role_mismatch", f"{graph} is not declared as a {role} graph of {entry.holon}")
+        if all(g.status != ACTIVE for g in owned):
+            raise CatalogError("graph_retired", f"{graph} is retired", status=409)
+        return graph
+    if role is None:
+        raise CatalogError("graph_required", "name a role or a graph of the holon to write to")
+    active = entry.own(role)
+    if not active:
+        raise CatalogError(
+            "no_graph_for_role", f"{entry.holon} has no active {role} graph", status=409
+        )
+    return active[0]
+
+
 # --------------------------------------------------------------------------
 # Writes
 # --------------------------------------------------------------------------

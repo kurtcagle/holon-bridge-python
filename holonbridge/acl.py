@@ -416,6 +416,42 @@ async def check_invoke(
     return AclDecision(False, "no InvokeGrant for this query, on any role held", person)
 
 
+
+async def _holon_level_grant(
+    query_fn: QueryFn, holons_graph: str, *, person: str, target: str, predicate: str
+) -> str | None:
+    """The catalogued holon that owns ``target`` and has granted ``person``
+    ``predicate`` (``holon:grantsWrite`` or ``holon:grantsReplace``) on itself,
+    or ``None``.
+
+    A holon-level grant covers every graph the holon owns, so a holon whose
+    scene or event graphs are added later needs no further grant. Ownership is
+    read straight from the catalog graph on every call, never from the cached
+    snapshot: an authorisation decision must not be a minute stale.
+
+    The two grants stay independent here exactly as they are per graph: holding
+    ``grantsWrite`` on a holon confers nothing on the replace path.
+
+    A target no holon owns, a dataset with no catalog, and a catalog graph that
+    does not exist yet all give ``None``, so a dataset that does not use the
+    catalog sees no change in behaviour.
+    """
+    owns = "|".join(f"<{p}>" for p in holon_catalog.ROLE_PREDICATE.values())
+    query = f"""
+    PREFIX holon: <{HOLON}>
+    SELECT ?owner WHERE {{
+      GRAPH <{holon_catalog.catalog_graph(holons_graph)}> {{
+        ?owner a <{holon_catalog.CATALOG_ENTRY}> ; ({owns}) <{target}> .
+      }}
+      GRAPH <{holons_graph}> {{ ?owner holon:{predicate} <{person}> . }}
+    }} LIMIT 1
+    """
+    rows = _bindings(await _run(query_fn, query))
+    if not rows:
+        return None
+    return rows[0].get("owner", {}).get("value")
+
+
 async def check_write(
     query_fn: QueryFn, holons_graph: str, *, person: str, target: str
 ) -> AclDecision:
@@ -435,7 +471,13 @@ async def check_write(
     "write" permission that lists ``target`` among its covered graphs also
     allows the write (see ``delegation.find_delegation``). Not applicable
     to a scratch target: a delegation covers a delegator's own
-    persona-user graphs, never the scratch namespace."""
+    persona-user graphs, never the scratch namespace.
+
+    CHANGED 2026-12-02: a holon-level ``holon:grantsWrite`` also allows it,
+    when ``target`` is a graph a catalogued holon owns (see
+    ``_holon_level_grant``). Checked after the explicit per-graph grant and
+    before delegation, so nothing that was allowed before is decided
+    differently."""
     # The audit graph is written by the bridge itself and by nobody else,
     # admins included -- so this comes before the admin bypass.
     if audit.is_audit_graph(target, holons_graph):
@@ -466,6 +508,11 @@ async def check_write(
         )
         return AclDecision(True, reason, person, grant_target)
     if grant_target == target:
+        holon = await _holon_level_grant(
+            query_fn, holons_graph, person=person, target=target, predicate="grantsWrite"
+        )
+        if holon:
+            return AclDecision(True, "holon-level grantsWrite", person, holon)
         delegated = await delegation.find_delegation(
             query_fn, holons_graph, delegate=person, permission="write", target=target
         )
@@ -511,7 +558,11 @@ async def check_replace(
     CHANGED 2026-09-29: a holon:Delegation is deliberately NOT consulted
     here, and cannot be made to be -- delegation.PERMISSIONS has no
     "replace". Holding a write delegation, like holding grantsWrite,
-    confers nothing on this path."""
+    confers nothing on this path.
+
+    CHANGED 2026-12-02: a holon-level ``holon:grantsReplace`` allows it when
+    ``target`` is a graph a catalogued holon owns. A holon-level
+    ``grantsWrite`` still confers nothing here."""
     if audit.is_audit_graph(target, holons_graph):
         return AclDecision(False, "the audit graph is written only by the bridge itself", person)
     if holon_catalog.is_catalog_graph(target, holons_graph):
@@ -539,6 +590,12 @@ async def check_replace(
             else "explicit grantsReplace"
         )
         return AclDecision(True, reason, person, grant_target)
+    if grant_target == target:
+        holon = await _holon_level_grant(
+            query_fn, holons_graph, person=person, target=target, predicate="grantsReplace"
+        )
+        if holon:
+            return AclDecision(True, "holon-level grantsReplace", person, holon)
     if grant_target != target:
         return AclDecision(
             False,
