@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.41
+version: 1.0.42
 created: 2026-09-27
 updated: 2026-12-02
 author:
@@ -45,6 +45,20 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-02 (any caller could read every graph through Jena's union graph name)
+
+- **`GRAPH <urn:x-arq:UnionGraph>` is no longer cleared for ordinary callers.** Jena names the
+  union of all named graphs `urn:x-arq:UnionGraph`, and a query through it reads every graph in the
+  dataset. The per-graph read check saw that name as an ordinary IRI belonging to no persona, which
+  it treats as always-readable ground truth, so any identified caller could read other people's
+  private persona graphs, the audit graph and every holon's graphs. Any `urn:x-arq:` graph reference
+  is now treated like `GRAPH ?g`: administrators may still read through it, everyone else is refused,
+  and updates through it are refused to everyone. This covers `GRAPH`, `FROM`, `FROM NAMED`, `WITH`,
+  the update verbs, the RDF 1.2 fallback scan and `GET /graph`. No live dataset has a union default
+  graph, so a query naming no graph was never affected. Found while checking the holon catalog's
+  Phase 0 assumptions. `/graph-op` and the Fluree lane were not checked separately.
+  [PR #117](https://github.com/kurtcagle/holon-bridge-python/pull/117)
 
 ### 2026-12-02 (catalogued holons can be created, changed and written to)
 
@@ -952,6 +966,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-02-c a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "Reads through Jena's union graph name are no longer cleared for ordinary callers" ;
+    dcterms:description "GRAPH <urn:x-arq:UnionGraph> reads every named graph in a Jena dataset. acl.authorize_query saw that name as an IRI belonging to no persona and cleared it as always-readable ground truth, so any identified caller could read other people's private graphs, the audit graph and every holon's graphs. Any urn:x-arq: graph reference (matched by prefix, case-insensitively) is now a dynamic reference like GRAPH ?g: administrators may still read through it, everyone else is refused, and updates through it are refused to everyone, admins included. Covers GRAPH, FROM, FROM NAMED, WITH, INSERT/DELETE/DROP/CLEAR, the RDF 1.2 textual fallback, and GET /graph, which uses the same check. Confirmed on a live Fuseki as an admin (store behaviour) and on the real ACL function with a stub; the live bridge was not attacked as a non-admin. No live dataset has a union default graph, so queries naming no graph were never affected. /graph-op and the Fluree lane were not checked separately, and Fluree may have reserved graph names of its own." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/117> .
 
 hb:release-2026-12-02-b a hb:ReleaseNote ;
     dcterms:date "2026-12-02"^^xsd:date ;
