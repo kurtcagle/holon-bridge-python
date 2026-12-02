@@ -31,6 +31,7 @@ from .. import delegation as dg
 from .. import holon_catalog as hc
 from .. import sequence as sequence_mod
 from .. import shacl as shacl_mod
+from ..acl import holon_read_gate
 from ..databook import DataBook
 from ..deps import AnimusDep, BanksDep, ClientDep, ConnDep, PersonasDep, SettingsDep
 from ..fuseki import FusekiError
@@ -120,6 +121,20 @@ async def holon(
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
     if entry is not None:
         iri = entry.holon
+        # A restricted holon is read only by someone it has granted, an administrator,
+        # or a holder of a read delegation naming the graph. Gated on the caller
+        # themselves, whoever they are reading on behalf of.
+        async def gate_query(q: str) -> dict:
+            return await client.select(conn, q)
+
+        try:
+            denied = await holon_read_gate(
+                gate_query, conn.holons_graph, person=animus.person, graphs=entry.scope_graphs()
+            )
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+        if denied is not None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=denied.reason)
 
     delegator: str | None = None
     if on_behalf_of:

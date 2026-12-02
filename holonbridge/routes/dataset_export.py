@@ -23,9 +23,11 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .. import audit
+from .. import holon_catalog as hc
 from ..acl import is_admin
 from ..conn import resolve_conn
 from ..deps import AnimusDep, BanksDep, ClientDep, ConnDep, SettingsDep
+from ..fuseki import FusekiError
 from ..export import (
     MAX_LINK_TTL,
     MIN_LINK_TTL,
@@ -40,6 +42,13 @@ router = APIRouter(prefix="/admin/dataset", tags=["admin"])
 
 
 class ExportRequest(BaseModel):
+    holon: str | None = Field(
+        default=None,
+        description=(
+            "IRI or slug of a catalogued holon: export only the graphs it owns (not its "
+            "references, not the default graph), as a holon export. Omit for the whole dataset."
+        ),
+    )
     linkTtlSeconds: int | None = Field(
         default=None,
         ge=MIN_LINK_TTL,
@@ -87,8 +96,21 @@ async def export_dataset(
     download link; otherwise ``linkError`` says links are off and the file stays on the host.
     """
     await _require_admin(animus, conn, client)
+    entry = None
+    if body is not None and body.holon:
+        try:
+            entry = await hc.resolve(client, conn, body.holon)
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+        if entry is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail={"error": "unknown_holon", "message": f"no catalogued holon {body.holon!r}"},
+            )
     try:
-        done = await take_export(client, conn, settings, by=animus.person)
+        done = await take_export(
+            client, conn, settings, by=animus.person, **({"holon": entry} if entry else {})
+        )
     except SnapshotError as exc:
         audit.annotate(reason=exc.code)
         raise HTTPException(exc.status, detail=exc.detail()) from exc
@@ -109,6 +131,8 @@ async def export_dataset(
         "sha256": done.sha256,
         "createdAt": done.created_at,
     }
+    if done.holon:
+        result["holon"] = done.holon
     result.update(_link_or_none(settings, done.dataset, done.id, body.linkTtlSeconds if body else None))
     return result
 

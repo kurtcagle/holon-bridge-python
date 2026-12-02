@@ -831,3 +831,10 @@ async def test_a_grant_on_an_uncatalogued_iri_is_just_an_ordinary_grant(acl):
     grant(ds, HOLON_A, "grantsWrite")
     assert not (await check_write(query_fn, EX_HOLONS, person=ALICE, target=A_SCENE)).allowed
     assert (await check_write(query_fn, EX_HOLONS, person=ALICE, target=HOLON_A)).allowed
+
+
+def test_read_access_is_restricted_or_absent():
+    base = PREFIXES + entry_ttl("urn:holon:r-1", "r", hasSceneGraph="urn:g:r:1")
+    assert conforms(base + "<urn:holon:r-1> holon:readAccess holon:Restricted .\n")[0]
+    ok, text = conforms(base + "<urn:holon:r-1> holon:readAccess holon:Open .\n")
+    assert not ok and "holon:readAccess" in text

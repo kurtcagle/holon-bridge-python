@@ -7,7 +7,7 @@ a :class:`~holonbridge.conn.Conn`.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import urlencode
 
 import httpx
@@ -44,6 +44,30 @@ class FusekiError(RuntimeError):
             "endpoint": self.endpoint,
             "message": self.message,
         }
+
+
+def dataset_params(
+    default_graph: str | None = None,
+    *,
+    default_graphs: Sequence[str] | None = None,
+    named_graphs: Sequence[str] | None = None,
+) -> str:
+    """The SPARQL Protocol dataset parameters for a query: ``default-graph-uri`` once
+    per default graph and ``named-graph-uri`` once per named graph, as a query
+    string without the leading ``?`` (empty when there are none).
+
+    The protocol says a dataset given this way replaces any ``FROM`` / ``FROM NAMED``
+    in the query text, and Fuseki follows it: the query then sees exactly these graphs
+    -- the default graph is their merge, and ``GRAPH <g>`` over a graph not listed
+    matches nothing. That is what holon-scoped queries rely on. ``default_graph`` is
+    the older single-graph form and is kept as it was.
+    """
+    pairs: list[tuple[str, str]] = []
+    if default_graph:
+        pairs.append(("default-graph-uri", default_graph))
+    pairs.extend(("default-graph-uri", g) for g in default_graphs or ())
+    pairs.extend(("named-graph-uri", g) for g in named_graphs or ())
+    return urlencode(pairs)
 
 
 class FusekiClient:
@@ -100,12 +124,24 @@ class FusekiClient:
     # --- SPARQL ----------------------------------------------------------------
 
     async def select(
-        self, conn: Conn, query: str, *, default_graph: str | None = None
+        self,
+        conn: Conn,
+        query: str,
+        *,
+        default_graph: str | None = None,
+        default_graphs: Sequence[str] | None = None,
+        named_graphs: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Run a SELECT/ASK and return the SPARQL JSON results object."""
+        """Run a SELECT/ASK and return the SPARQL JSON results object.
+
+        ``default_graphs`` and ``named_graphs`` set the query's whole dataset (see
+        :func:`dataset_params`); a plain call passes neither and is unchanged."""
         url = conn.query_endpoint
-        if default_graph:
-            url = f"{url}?{urlencode({'default-graph-uri': default_graph})}"
+        params = dataset_params(
+            default_graph, default_graphs=default_graphs, named_graphs=named_graphs
+        )
+        if params:
+            url = f"{url}?{params}"
         response = await self._post(
             url,
             conn=conn,
@@ -123,12 +159,18 @@ class FusekiClient:
         default_graph: str | None = None,
         timeout: float | None = None,
         accept: str = TURTLE,
+        default_graphs: Sequence[str] | None = None,
+        named_graphs: Sequence[str] | None = None,
     ) -> str:
         """Run a CONSTRUCT/DESCRIBE and return the result in ``accept`` (Turtle
-        unless a caller asks Fuseki for another RDF syntax, e.g. JSON-LD)."""
+        unless a caller asks Fuseki for another RDF syntax, e.g. JSON-LD).
+        ``default_graphs`` and ``named_graphs`` as for :meth:`select`."""
         url = conn.query_endpoint
-        if default_graph:
-            url = f"{url}?{urlencode({'default-graph-uri': default_graph})}"
+        params = dataset_params(
+            default_graph, default_graphs=default_graphs, named_graphs=named_graphs
+        )
+        if params:
+            url = f"{url}?{params}"
         response = await self._post(
             url,
             conn=conn,

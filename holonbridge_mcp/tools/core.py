@@ -72,11 +72,20 @@ async def set_endpoint(name: str) -> dict:
 
 
 @mcp.tool()
-async def sparql_select(query: str, graph: str | None = None) -> dict:
-    """Run a SPARQL SELECT or ASK. Returns SPARQL JSON results."""
-    return await _call(
-        "POST", "/sparql/select", json_body={"query": query, "graph": graph}
-    )
+async def sparql_select(
+    query: str, graph: str | None = None, holon: str | None = None
+) -> dict:
+    """Run a SPARQL SELECT or ASK. Returns SPARQL JSON results.
+
+    ``holon`` (IRI or slug of a catalogued holon) runs the query against that
+    holon alone: its own graphs and the graphs it references. A query naming no
+    graph reads their merge, and ``GRAPH <g>`` over any other graph matches
+    nothing. Fuseki only.
+    """
+    body: dict = {"query": query, "graph": graph}
+    if holon is not None:
+        body["holon"] = holon
+    return await _call("POST", "/sparql/select", json_body=body)
 
 
 @mcp.tool()
@@ -85,8 +94,12 @@ async def sparql_construct(
     graph: str | None = None,
     format: str = "turtle",
     jsonld_form: str = "compact",
+    holon: str | None = None,
 ) -> str | dict:
     """Run a SPARQL CONSTRUCT or DESCRIBE. Returns Turtle, or JSON-LD.
+
+    ``holon`` scopes the query to a catalogued holon's graphs, as for
+    ``sparql_select``.
 
     ``format`` is ``turtle`` (default) or ``json-ld``. For JSON-LD,
     ``jsonld_form`` is ``compact`` (the result's prefixes as the ``@context``)
@@ -98,17 +111,15 @@ async def sparql_construct(
     ``str | dict`` return type -- annotated as ``str`` alone, a refusal
     failed FastMCP's output validation and hid the bridge's reason.
     """
-    return await _call(
-        "POST",
-        "/sparql/construct",
-        json_body={
-            "query": query,
-            "graph": graph,
-            "format": format,
-            "jsonld_form": jsonld_form,
-        },
-        text=True,
-    )
+    body: dict = {
+        "query": query,
+        "graph": graph,
+        "format": format,
+        "jsonld_form": jsonld_form,
+    }
+    if holon is not None:
+        body["holon"] = holon
+    return await _call("POST", "/sparql/construct", json_body=body, text=True)
 
 
 @mcp.tool()

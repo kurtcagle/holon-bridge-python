@@ -44,6 +44,12 @@ holon:CatalogEntryShape a sh:NodeShape ;
         sh:minCount 1 ;
         sh:message "a catalogued holon needs at least one scene graph"@en
     ] ;
+    sh:property [
+        sh:path holon:readAccess ;
+        sh:maxCount 1 ;
+        sh:in ( holon:Restricted ) ;
+        sh:message "holon:readAccess, when present, is holon:Restricted (absence means open) and appears at most once"@en
+    ] ;
     sh:sparql [
         a sh:SPARQLConstraint ;
         sh:prefixes <urn:holon:catalog-shapes> ;

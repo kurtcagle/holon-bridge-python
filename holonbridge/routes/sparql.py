@@ -47,6 +47,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .. import audit
+from .. import holon_catalog as hc
 from ..acl import analyse_graph_refs, authorize_query, authorize_update
 from ..deps import AnimusDep, ClientDep, ConnDep
 from ..fuseki import JSONLD, FusekiError
@@ -63,6 +64,16 @@ class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1)
     graph: str | None = Field(
         default=None, description="restrict to this named graph as default graph"
+    )
+    holon: str | None = Field(
+        default=None,
+        description=(
+            "IRI or slug of a catalogued holon. The query then runs against that holon "
+            "alone: its own active graphs and the graphs it references. A query that "
+            "names no graph reads their merge, and GRAPH <g> over any other graph "
+            "matches nothing. With graph, graph must be one of them and becomes the "
+            "default graph. Fuseki only."
+        ),
     )
 
 
@@ -100,7 +111,54 @@ def _guard(text: str, *, expect_update: bool) -> None:
         )
 
 
-async def _authorize_read(text: str, conn: ConnDep, client: ClientDep, animus: AnimusDep) -> None:
+async def _holon_scope(
+    body: QueryRequest, conn: ConnDep, client: ClientDep
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    """The dataset parameters for a ``holon``-scoped query, and the graphs they name.
+
+    ``({}, ())`` when no holon is named, so a plain request is exactly what it was.
+    404 for a holon that is not catalogued; 400 for a ``graph`` outside the holon's
+    scope, or on a store that cannot take dataset parameters (a scoped query that
+    silently ran dataset-wide would be a leak, so it is refused instead)."""
+    if not body.holon:
+        return {}, ()
+    if getattr(conn, "store_kind", "fuseki") != "fuseki":
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "holon_scope_unsupported",
+                "message": "holon-scoped queries need Fuseki's dataset parameters; this store cannot take them",
+            },
+        )
+    try:
+        entry = await hc.resolve(client, conn, body.holon)
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    if entry is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail={"error": "unknown_holon", "message": f"no catalogued holon {body.holon!r}"},
+        )
+    graphs = entry.scope_graphs()
+    if body.graph is not None and body.graph not in graphs:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "graph_outside_holon",
+                "message": f"{body.graph} is not one of {entry.holon}'s graphs or references",
+            },
+        )
+    default = (body.graph,) if body.graph else graphs
+    return {"default_graphs": default, "named_graphs": graphs}, graphs
+
+
+async def _authorize_read(
+    text: str,
+    conn: ConnDep,
+    client: ClientDep,
+    animus: AnimusDep,
+    scope_graphs: tuple[str, ...] = (),
+) -> None:
     async def query_fn(q: str) -> dict:
         return await client.select(conn, q)
 
@@ -110,10 +168,11 @@ async def _authorize_read(text: str, conn: ConnDep, client: ClientDep, animus: A
         person=animus.person,
         sparql_text=text,
         persona_of_graph=conn.persona_for_graph,
+        **({"scope_graphs": scope_graphs} if scope_graphs else {}),
     )
     analysis = analyse_graph_refs(text)
     refs = analysis.all_refs if analysis else frozenset()
-    audit.annotate(graphs=sorted(refs))
+    audit.annotate(graphs=sorted({*refs, *scope_graphs}))
     if not decision.allowed:
         audit.annotate(reason=decision.reason)
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail=decision.reason)
@@ -147,8 +206,11 @@ async def select(
     body: QueryRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
 ) -> dict:
     _guard(body.query, expect_update=False)
-    await _authorize_read(body.query, conn, client, animus)
+    scope, scope_graphs = await _holon_scope(body, conn, client)
+    await _authorize_read(body.query, conn, client, animus, scope_graphs)
     try:
+        if scope:
+            return await client.select(conn, body.query, **scope)
         return await client.select(conn, body.query, default_graph=body.graph)
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
@@ -168,13 +230,13 @@ async def construct(
     request changes only how the result is written, never what it contains.
     """
     _guard(body.query, expect_update=False)
-    await _authorize_read(body.query, conn, client, animus)
+    scope, scope_graphs = await _holon_scope(body, conn, client)
+    await _authorize_read(body.query, conn, client, animus, scope_graphs)
+    dataset = scope or {"default_graph": body.graph}
     try:
         rendered = await render(
-            lambda: client.construct(conn, body.query, default_graph=body.graph),
-            lambda: client.construct(
-                conn, body.query, default_graph=body.graph, accept=JSONLD
-            ),
+            lambda: client.construct(conn, body.query, **dataset),
+            lambda: client.construct(conn, body.query, accept=JSONLD, **dataset),
             fmt=body.format,
             form=body.jsonld_form,
             settings=settings_for(request),

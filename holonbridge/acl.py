@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Iterable
 
 from . import audit, delegation, holon_catalog
 
@@ -917,6 +917,76 @@ def private_space_owner(graph_iri: str) -> str | None:
     return match.group(1)
 
 
+async def holon_read_gate(
+    query_fn: QueryFn, holons_graph: str, *, person: str, graphs: Iterable[str]
+) -> AclDecision | None:
+    """Refuse a read that reaches a graph owned by a *restricted* catalogued holon
+    unless ``person`` may read that holon; ``None`` when nothing is in the way.
+
+    A holon is restricted when its catalog entry says ``holon:readAccess
+    holon:Restricted`` (``holon_catalog.set_read_access``). The default is open: a
+    graph no holon owns, a holon that is not restricted, a dataset with no catalog
+    and a catalog graph that does not exist yet all give ``None``, so nothing that
+    was readable before changes (plan D7).
+
+    Who may read a restricted holon's graph: an administrator; a person the holon
+    names with ``holon:grantsRead`` (covers every graph the holon owns, including
+    ones added later); or the holder of an active read delegation naming that exact
+    graph. Roles do not apply: a Role's ReadGrant is scoped to a persona, and a
+    holon is not one.
+
+    Ownership and the flag are read from the catalog graph on every call, never
+    from the cached snapshot -- a gate must not be a minute stale. One query finds
+    every restricted-owned graph among ``graphs``; a second runs only when there
+    is one.
+    """
+    wanted = sorted({g for g in graphs if holon_catalog.safe_graph(g)})
+    if not wanted:
+        return None
+    owns = "|".join(f"<{p}>" for p in holon_catalog.ROLE_PREDICATE.values())
+    values = " ".join(f"<{g}>" for g in wanted)
+    query = f"""
+    SELECT DISTINCT ?g ?owner WHERE {{
+      VALUES ?g {{ {values} }}
+      GRAPH <{holon_catalog.catalog_graph(holons_graph)}> {{
+        ?owner a <{holon_catalog.CATALOG_ENTRY}> ;
+               <{holon_catalog.READ_ACCESS}> <{holon_catalog.READ_RESTRICTED}> ;
+               ({owns}) ?g .
+      }}
+    }}
+    """
+    rows = [
+        (b["g"]["value"], b["owner"]["value"])
+        for b in _bindings(await _run(query_fn, query))
+        if "g" in b and "owner" in b
+    ]
+    if not rows:
+        return None
+    if await is_admin(query_fn, holons_graph, person=person):
+        return None
+    for graph_iri, owner in sorted(rows):
+        granted = await _run(
+            query_fn,
+            f"""
+            PREFIX holon: <{HOLON}>
+            ASK {{ GRAPH <{holons_graph}> {{ <{owner}> holon:grantsRead <{person}> . }} }}
+            """,
+        )
+        if granted.get("boolean"):
+            continue
+        if await delegation.find_delegation(
+            query_fn, holons_graph, delegate=person, permission="read", target=graph_iri
+        ):
+            continue
+        return AclDecision(
+            False,
+            f"{graph_iri} belongs to restricted holon {owner}: reading it needs the holon's "
+            "grantsRead, an administrator, or a read delegation naming the graph",
+            person,
+        )
+    return None
+
+
 async def authorize_query(
     query_fn: QueryFn,
     holons_graph: str,
@@ -924,6 +994,7 @@ async def authorize_query(
     person: str | None,
     sparql_text: str,
     persona_of_graph: Callable[[str], str | None],
+    scope_graphs: Iterable[str] = (),
 ) -> AclDecision:
     """Gate an arbitrary SPARQL SELECT/CONSTRUCT/UPDATE by every graph it
     actually touches, not just a declared ``graph`` field.
@@ -954,6 +1025,12 @@ async def authorize_query(
     holder of an active read delegation naming that graph; a ReadGrant still
     opens the caller's own private space and the persona's shared ``public``
     space, as before.
+
+    CHANGED 2026-12-02: a graph owned by a *restricted* catalogued holon needs the
+    holon's ``grantsRead``, an administrator, or a read delegation naming it (see
+    :func:`holon_read_gate`). ``scope_graphs`` are graphs the query reads without
+    naming them -- a ``holon``-scoped query's dataset -- and go through the same
+    gate; they are not checked against personas, which they are not part of.
     """
     if person is None:
         return AclDecision(False, "unresolved identity")
@@ -1010,6 +1087,14 @@ async def authorize_query(
             return AclDecision(
                 False, f"no ReadGrant covering {graph_iri} (persona {persona})", person
             )
+    denied = await holon_read_gate(
+        query_fn,
+        holons_graph,
+        person=person,
+        graphs=[*analysis.all_refs, *scope_graphs],
+    )
+    if denied is not None:
+        return denied
     return AclDecision(True, "every referenced graph cleared", person)
 
 

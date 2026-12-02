@@ -52,6 +52,7 @@ async def create_catalog_holon(
     slug: str,
     label: str | None = None,
     roles: list[str] | None = None,
+    restricted: bool = False,
 ) -> dict:
     """Catalogue a new holon. Administrator-only.
 
@@ -64,12 +65,17 @@ async def create_catalog_holon(
     Declaring a graph costs nothing: it exists in the store only once
     something is written to it, via ``create_holon`` with ``holon`` and
     ``role``. Fluent and event are separate graphs for a new holon.
+
+    ``restricted=True`` makes the holon read-gated from the start; see
+    ``set_holon_read_access``.
     """
     body: dict = {"slug": slug}
     if label is not None:
         body["label"] = label
     if roles is not None:
         body["roles"] = roles
+    if restricted:
+        body["restricted"] = True
     return await _call("POST", "/catalog/holon", json_body=body)
 
 
@@ -91,6 +97,21 @@ async def retire_holon_graph(graph: str) -> dict:
     cannot be retired.
     """
     return await _call("POST", "/catalog/graph/retire", json_body={"graph": graph})
+
+
+@mcp.tool()
+async def set_holon_read_access(holon: str, restricted: bool) -> dict:
+    """Restrict (``restricted=True``) or reopen reads of a catalogued holon's
+    graphs. Administrator-only.
+
+    A restricted holon's graphs can then be read only by an administrator, a
+    person the holon names with ``holon:grantsRead`` in the holons graph, or
+    the holder of a read delegation naming the graph. The holon stays listed;
+    its content is what is gated. Default for a new holon: open.
+    """
+    return await _call(
+        "POST", f"/catalog/holon/{_path(holon)}/read-access", json_body={"restricted": restricted}
+    )
 
 
 @mcp.tool()

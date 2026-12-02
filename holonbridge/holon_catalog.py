@@ -68,6 +68,8 @@ REFERENCES: Final = HOLON + "references"
 REFERENCED_GRAPH: Final = HOLON + "referencedGraph"
 INHERITED_ROLE: Final = HOLON + "inheritedRole"
 REFERENCE_ORDER: Final = HOLON + "referenceOrder"
+READ_ACCESS: Final = HOLON + "readAccess"
+READ_RESTRICTED: Final = HOLON + "Restricted"
 
 ACTIVE: Final = "active"
 RETIRED: Final = "retired"
@@ -188,6 +190,9 @@ class HolonGraphs:
     implicit: bool
     graphs: tuple[CatalogGraph, ...] = ()
     references: tuple[Reference, ...] = ()
+    #: Reads of this holon's graphs need a holon-level ``holon:grantsRead`` (or
+    #: administrator, or a read delegation). Off by default: read parity (plan D7).
+    restricted: bool = False
 
     def own(self, role: str, *, include_retired: bool = False) -> tuple[str, ...]:
         """The IRIs of this holon's own graphs for ``role``, in declared order."""
@@ -214,12 +219,22 @@ class HolonGraphs:
                 unique.append(entry)
         return tuple(unique)
 
+    def scope_graphs(self) -> tuple[str, ...]:
+        """Every graph a holon-scoped query may see: its own active graphs in every
+        role, then the graphs it references, each once. This is the dataset a
+        ``holon`` query runs against, so a query that names nothing reads this and
+        nothing else."""
+        own = [g.iri for g in sorted(self.graphs, key=lambda g: (g.role, g.order, g.iri)) if g.status == ACTIVE]
+        refs = [r.graph for r in sorted(self.references, key=lambda r: (r.order, r.graph))]
+        return merge_unique(own, refs)
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "holon": self.holon,
             "slug": self.slug,
             "label": self.label,
             "implicit": self.implicit,
+            "restricted": self.restricted,
             "graphs": [
                 {"iri": g.iri, "role": g.role, "order": g.order, "status": g.status}
                 for g in self.graphs
@@ -318,6 +333,7 @@ def build_snapshot(rows: Iterable[tuple[str, str, str]]) -> CatalogSnapshot:
             implicit=False,
             graphs=tuple(sorted(graphs, key=lambda g: (g.role, g.order, g.iri))),
             references=tuple(sorted(references, key=lambda r: (r.order, r.graph))),
+            restricted=READ_RESTRICTED in preds.get(READ_ACCESS, []),
         )
         if slug:
             by_slug.setdefault(slug, subject)
@@ -406,6 +422,12 @@ async def owner_of(client: FusekiClient, conn: Conn, graph: str) -> str | None:
     """The catalogued holon that owns ``graph``, or ``None`` (a dataset-level
     graph, or one nobody has claimed)."""
     return (await snapshot(client, conn)).owner.get(graph)
+
+
+def safe_graph(value: str) -> bool:
+    """Whether ``value`` can be written into a query as ``<value>``. A graph the
+    catalog owns always can, so one that cannot is not a catalogued graph."""
+    return bool(value) and ":" in value and not _IRI_BAD.search(value)
 
 
 def merge_unique(*groups: Iterable[str]) -> tuple[str, ...]:
@@ -529,13 +551,15 @@ async def create_entry(
     label: str | None = None,
     roles: Sequence[str] = DEFAULT_ROLES,
     guid: str | None = None,
+    restricted: bool = False,
 ) -> HolonGraphs:
     """Catalogue a new holon: mint its IRI, declare one graph per requested role
     and write the entry in a single SPARQL Update (so creation is atomic).
 
     No graph is written to the store; each appears with its first triple. The
     slug must be unique in this dataset's catalog. ``guid`` exists so tests and
-    imports can fix the identifier; normal callers leave it out.
+    imports can fix the identifier; normal callers leave it out. ``restricted``
+    declares the holon read-gated from the start (see :func:`set_read_access`).
     """
     validate_slug(slug)
     role_list = _validate_roles(roles)
@@ -552,6 +576,9 @@ async def create_entry(
         if label:
             body[-1] += " ;"
             body.append(f"      <{RDFS_LABEL}> {_literal(label)}")
+        if restricted:
+            body[-1] += " ;"
+            body.append(f"      <{READ_ACCESS}> <{READ_RESTRICTED}>")
         body[-1] += " .\n"
         triples = "\n".join(body)
         for role in role_list:
@@ -616,6 +643,35 @@ async def retire_graph(client: FusekiClient, conn: Conn, graph: str) -> None:
             f"WHERE {{ OPTIONAL {{ GRAPH <{conn.catalog_graph}> {{ {g} <{GRAPH_STATUS}> ?old }} }} }}",
         )
         invalidate(conn)
+
+
+async def set_read_access(
+    client: FusekiClient, conn: Conn, holon: str, *, restricted: bool
+) -> HolonGraphs:
+    """Make a catalogued holon read-gated (``restricted=True``) or open again.
+
+    A restricted holon's graphs may be read only by an administrator, a holder of
+    ``holon:grantsRead`` on the holon, or the holder of a read delegation naming the
+    graph (see ``acl.holon_read_gate``). Idempotent."""
+    async with write_lock.for_conn(conn):
+        snap = await snapshot(client, conn, refresh=True)
+        entry = await _require_entry(snap, holon)
+        h = _iri(entry.holon)
+        insert = (
+            f"INSERT {{ GRAPH <{conn.catalog_graph}> {{ {h} <{READ_ACCESS}> <{READ_RESTRICTED}> }} }}\n"
+            if restricted
+            else ""
+        )
+        await client.update(
+            conn,
+            f"{_PREFIXES}"
+            f"DELETE {{ GRAPH <{conn.catalog_graph}> {{ {h} <{READ_ACCESS}> ?old }} }}\n"
+            f"{insert}"
+            f"WHERE {{ OPTIONAL {{ GRAPH <{conn.catalog_graph}> {{ {h} <{READ_ACCESS}> ?old }} }} }}",
+        )
+        invalidate(conn)
+        snap = await snapshot(client, conn, refresh=True)
+    return snap.entries[entry.holon]
 
 
 def _reaches(snap: CatalogSnapshot, start: str, target: str) -> bool:
