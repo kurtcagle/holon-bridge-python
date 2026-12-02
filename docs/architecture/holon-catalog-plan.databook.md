@@ -182,18 +182,39 @@ therefore still contain either; the loader tolerates both.
 
 Sizes are relative (S, M, L), not time estimates.
 
-### Phase 0 — Verify and decide (S, no code)
+### Phase 0 — Verify and decide (S, no code) — done 2026-12-02
 
-1. Confirm what the live default graph shows. Run a plain
-   `SELECT * WHERE { ?s ?p ?o } LIMIT 1` on a dataset whose data sits only in
-   named graphs. The test store uses `default_union=True`, which suggests the
-   bridge's own context queries expect a union default graph. If the real
-   datasets do too, a query with no `GRAPH` clause bypasses every graph-level
-   check today, and holon encapsulation would be bypassable the same way.
-2. Run the existing suite and record the baseline failures, so later runs can be
-   diffed against it.
-3. Settle D1 to D8 and commit the decisions as an architecture DataBook in
-   `docs/architecture/`.
+1. **What the live default graph shows.** On the live Fuseki, a plain
+   `SELECT (COUNT(*)) WHERE { ?s ?p ?o }` returns **0** on all seven datasets
+   (`admin`, `chloe`, `dell`, `ds`, `hcg`, `storme`, `worldtest`), while
+   `GRAPH ?g { ?s ?p ?o }` finds data in each of them (8 triples in `admin` up to
+   860,118 in `dell`). So no live dataset
+   has a union default graph, and a query that names no graph does **not** reach
+   graph-level data today. The `default_union=True` in `tests/_rdfstore.py` is a
+   property of the test store, not of the deployment.
+
+   **That is not the end of it.** On the same live store,
+   `SELECT (COUNT(*)) WHERE { GRAPH <urn:x-arq:UnionGraph> { ?s ?p ?o } }` returned
+   every triple in the named graphs of a dataset whose default graph is empty
+   (checked on `admin`, 8 triples). `urn:x-arq:UnionGraph` is Jena's built-in name
+   for the union of all named graphs. In `acl.authorize_query` it is just another
+   concrete IRI, `persona_of_graph` maps it to no persona, and it falls through as
+   "org ground truth, always readable". Run against the real function, a non-admin
+   caller is **allowed** to run `GRAPH <urn:x-arq:UnionGraph> { ... }`,
+   `FROM <urn:x-arq:UnionGraph>` and `GRAPH <urn:x-arq:DefaultGraph> { ... }`, while
+   the same query naming another person's private graph is refused. The live bridge
+   was not attacked as a non-admin; the store behaviour was confirmed as an admin and
+   the ACL behaviour on the real function with a stub.
+
+   This is a gap in the existing graph-level ACL, not something the catalog
+   introduced, but it would let any identified caller read every holon's graphs
+   whatever the catalog says, so it has to be closed before holon-scoped read
+   gating (Phase 5) means anything. Treat any `urn:x-arq:` graph reference as dynamic
+   (admin-only for reads, refused for updates), the way `GRAPH ?g` already is. Other
+   read surfaces (`GET /graph`, `/graph-op`, the Fluree lane) were **not** checked
+   for the same names.
+2. **Baseline.** 2146 passed, 217 skipped, 0 failed before Phase 1.
+3. **D1 to D8** are the decisions in section 3 of this document.
 
 ### Phase 1 — Catalog foundation (M, additive, no behaviour change)
 
@@ -338,7 +359,7 @@ catalog-less dataset unchanged.
 
 ## 8. Risks and things I did not verify
 
-- **Default graph.** Not checked on a live dataset. Phase 0 item 1 settles it.
+- **Default graph.** Checked live (Phase 0): not a union on any of the seven datasets. The union is still reachable by name through `urn:x-arq:UnionGraph`, which the ACL clears. See Phase 0.
 - **Locking.** The write lock is in-process only; several bridge processes on one
   dataset are still uncovered, as today.
 - **Fluree.** Named-graph handling and the per-ledger endpoints need their own
