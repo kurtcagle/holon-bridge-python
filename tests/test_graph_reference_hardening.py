@@ -496,3 +496,121 @@ def test_the_audit_graph_survives_every_attempt_over_http(api, store):
             assert post_update(api, text).status_code == 403, (who, text)
     assert len(list(store.ds.get_context(URIRef(AUDIT)))) == 1
     assert store.updates == []
+
+
+# --- 5. engine-reserved graph names ---------------------------------------------------------
+#
+# Found in the holon catalog's Phase 0 (2026-12-02). No live dataset has a union
+# default graph, but Jena names the union of all named graphs ``urn:x-arq:UnionGraph``
+# and will read it through GRAPH or FROM. To the per-graph checks that name was just
+# an IRI belonging to no persona -- "ground truth, always readable" -- so any
+# identified caller was cleared to read every graph in the dataset, other people's
+# private graphs and the audit graph included.
+
+ENGINE_NAMES = [
+    "urn:x-arq:UnionGraph",
+    "urn:x-arq:DefaultGraph",
+    "URN:X-ARQ:UnionGraph",
+    "urn:x-arq:anythingElseTheEngineInvents",
+]
+
+ENGINE_READS = [
+    "SELECT * WHERE {{ GRAPH <{g}> {{ ?s ?p ?o }} }}",
+    "SELECT * FROM <{g}> WHERE {{ ?s ?p ?o }}",
+    "SELECT * FROM NAMED <{g}> WHERE {{ GRAPH ?x {{ ?s ?p ?o }} }}",
+    "CONSTRUCT {{ ?s ?p ?o }} WHERE {{ GRAPH <{g}> {{ ?s ?p ?o }} }}",
+    "ASK {{ GRAPH <{g}> {{ ?s ?p ?o }} }}",
+]
+
+
+@pytest.mark.parametrize("graph", ENGINE_NAMES)
+@pytest.mark.parametrize("template", ENGINE_READS)
+def test_an_engine_graph_name_is_a_dynamic_reference(graph, template):
+    analysis = analyse_graph_refs(template.format(g=graph))
+    assert analysis is not None and analysis.dynamic
+
+
+@pytest.mark.parametrize("graph", ENGINE_NAMES)
+@pytest.mark.parametrize("template", ENGINE_READS)
+def test_a_user_may_not_read_through_an_engine_graph_name(store, conn, graph, template):
+    decision = read(store, conn, JANE, template.format(g=graph))
+    assert not decision.allowed and "does not name" in decision.reason
+
+
+@pytest.mark.parametrize("graph", ENGINE_NAMES)
+def test_a_user_with_a_persona_read_grant_still_may_not(store, conn, graph):
+    grant(store, read=True)
+    assert not read(store, conn, JANE, f"SELECT * WHERE {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}").allowed
+
+
+@pytest.mark.parametrize("graph", ENGINE_NAMES)
+def test_an_administrator_may_still_read_through_one(store, conn, graph):
+    # Admins are unaffected by dynamic reads, as for GRAPH ?g.
+    assert read(store, conn, ADMIN, f"SELECT * WHERE {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}").allowed
+
+
+@pytest.mark.parametrize("graph", ENGINE_NAMES)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "INSERT DATA {{ GRAPH <{g}> {{ <urn:s> <urn:p> <urn:o> }} }}",
+        "DROP GRAPH <{g}>",
+        "CLEAR GRAPH <{g}>",
+        "WITH <{g}> DELETE {{ ?s ?p ?o }} WHERE {{ ?s ?p ?o }}",
+        "DELETE {{ GRAPH <{g}> {{ ?s ?p ?o }} }} WHERE {{ GRAPH <{g}> {{ ?s ?p ?o }} }}",
+    ],
+)
+def test_nobody_may_update_through_an_engine_graph_name(store, graph, template):
+    text = template.format(g=graph)
+    assert not update(store, ADMIN, text).allowed
+    assert not update(store, JANE, text).allowed
+
+
+def test_the_rdf_12_fallback_also_sees_an_engine_graph_name():
+    # rdflib's grammar rejects triple terms, so this goes through the textual
+    # fallback; the engine name has to be caught there too.
+    text = "SELECT * WHERE { GRAPH <urn:x-arq:UnionGraph> { <<( <urn:a> <urn:b> <urn:c> )>> ?p ?o } }"
+    analysis = analyse_graph_refs(text)
+    assert analysis is not None and analysis.dynamic
+
+
+def test_ordinary_graph_references_are_untouched_by_the_engine_rule():
+    for text in (
+        f"SELECT * WHERE {{ GRAPH <{GROUND}> {{ ?s ?p ?o }} }}",
+        f"SELECT * FROM <{PRIVATE}> WHERE {{ ?s ?p ?o }}",
+        "SELECT * WHERE { GRAPH <urn:x-other:thing> { ?s ?p ?o } }",
+        "SELECT * WHERE { GRAPH <urn:example:x-arq:UnionGraph> { ?s ?p ?o } }",
+    ):
+        analysis = analyse_graph_refs(text)
+        assert analysis is not None and not analysis.dynamic, text
+
+
+def test_the_engine_name_is_refused_over_http_and_never_reaches_the_store(api, store):
+    for text in (
+        "SELECT * WHERE { GRAPH <urn:x-arq:UnionGraph> { ?s ?p ?o } }",
+        "SELECT * FROM <urn:x-arq:UnionGraph> WHERE { ?s ?p ?o }",
+    ):
+        response = post_select(api, text)
+        assert response.status_code == 403, text
+        assert "does not name" in response.json()["detail"]
+    response = post_update(api, "INSERT DATA { GRAPH <urn:x-arq:UnionGraph> { <urn:s> <urn:p> <urn:o> } }")
+    assert response.status_code == 403 and store.updates == []
+
+
+def test_get_graph_refuses_an_engine_graph_name_to_a_user(store, conn):
+    from holonbridge.routes import graphs as graph_routes
+
+    app = FastAPI()
+    app.include_router(graph_routes.router)
+    who = {"person": JANE}
+
+    async def _animus() -> Animus:
+        return Animus("x", "GitHubIdentity", person=who["person"], real_person=who["person"])
+
+    app.dependency_overrides[require_conn] = lambda: conn
+    app.dependency_overrides[get_client] = lambda: store
+    app.dependency_overrides[require_animus] = _animus
+    api = TestClient(app, raise_server_exceptions=False)
+
+    response = api.get("/graph", params={"iri": "urn:x-arq:UnionGraph"})
+    assert response.status_code == 403, response.text
