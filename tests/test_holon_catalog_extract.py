@@ -236,6 +236,28 @@ async def test_a_child_can_be_extracted_from_in_turn():
     )
 
 
+async def test_get_holon_lists_the_parts_and_the_parent_lists_the_child():
+    from holonbridge.holon import get_holon
+    from holonbridge.persona_scope import resolve_scope_graphs
+
+    store, car = await _world()
+    done = await hx.extract(store, CONN, "car", slug="engine-bay", subjects=[ENGINE, WHEEL])
+    child = await hc.resolve(store, CONN, "engine-bay")
+    parent = await hc.resolve(store, CONN, "car")
+
+    def book(entry):
+        scope = resolve_scope_graphs(CONN, person_id=None, persona=None, holon=entry)
+        return get_holon(store, CONN, holon_iri=entry.holon, scope=scope, holon_graphs=entry)
+
+    child_book = await book(child)
+    assert child_book.frontmatter["projection"]["parents"] == 1  # the car
+    assert child_book.frontmatter["projection"]["children"] == 2  # the engine and the wheel
+    assert f"`{ENGINE}`" in child_book.body and f"`{WHEEL}`" in child_book.body
+    parent_book = await book(parent)
+    assert parent_book.frontmatter["projection"]["children"] == 1  # the new holon
+    assert f"`{done.holon.holon}`" in parent_book.body
+
+
 async def test_a_failed_update_leaves_the_catalog_as_it_was():
     store, car = await _world()
     real = store.update

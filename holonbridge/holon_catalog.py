@@ -46,9 +46,9 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Final, Iterable, Sequence
+from typing import Any, Final, Iterable, Mapping, Sequence
 
-from . import write_lock
+from . import audit, write_lock
 from .cache import RegistryCache
 from .conn import HOLON_IRI_PREFIX, HOLON_ROLES, Conn
 from .fuseki import FusekiClient
@@ -533,6 +533,11 @@ PREFIX xsd:   <http://www.w3.org/2001/XMLSchema#>
 """
 
 
+def _checked_graph(value: str) -> str:
+    _iri(value)  # raises on an unusable IRI
+    return value
+
+
 def _graph_triples(holon: str, role: str, iri: str, ordinal: int) -> str:
     predicate = ROLE_PREDICATE[role]
     return (
@@ -552,11 +557,16 @@ def entry_insert(
     roles: Sequence[str],
     restricted: bool = False,
     references: Sequence[Reference] = (),
+    graph_iris: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
     """The ``INSERT DATA`` that catalogues ``holon``: its entry, one graph per role
     and any ``references`` (copied with fresh nodes, numbered from 1). Pure, so a
     caller can put it in one update request with other operations -- the extract
-    path does, so the entry and the data move succeed or fail together."""
+    path does, so the entry and the data move succeed or fail together.
+
+    ``graph_iris`` declares existing graphs instead of minting new ones through
+    ``Conn.holon_graph`` (the adopt path): role -> IRIs, numbered from 1 in the order given. ``roles`` is
+    ignored then."""
     body = [f"  <{holon}> a <{CATALOG_ENTRY}> ;", f"      <{SLUG}> {_literal(slug)}"]
     if label:
         body[-1] += " ;"
@@ -566,8 +576,13 @@ def entry_insert(
         body.append(f"      <{READ_ACCESS}> <{READ_RESTRICTED}>")
     body[-1] += " .\n"
     triples = "\n".join(body)
-    for role in roles:
-        triples += _graph_triples(holon, role, conn.holon_graph(holon, role, 1), 1)
+    if graph_iris is None:
+        for role in roles:
+            triples += _graph_triples(holon, role, conn.holon_graph(holon, role, 1), 1)
+    else:
+        for role, iris in graph_iris.items():
+            for ordinal, iri in enumerate(iris, start=1):
+                triples += _graph_triples(holon, role, _checked_graph(iri), ordinal)
     for number, ref in enumerate(references, start=1):
         node = f"{holon}:ref:{number}"
         triples += (
@@ -613,6 +628,101 @@ async def create_entry(
             conn,
             entry_insert(
                 conn, holon=holon, slug=slug, label=label, roles=role_list, restricted=restricted
+            ),
+        )
+        invalidate(conn)
+        snap = await snapshot(client, conn, refresh=True)
+    return snap.entries[holon]
+
+
+#: Dataset-wide graphs a holon may adopt by default: the implicit root's own.
+_ADOPTABLE_ROLES: Final = tuple(LEGACY_ROLE)
+MAX_ADOPTED_GRAPHS: Final = 50
+
+
+def _system_graphs(conn: Conn) -> frozenset[str]:
+    """Graphs the bridge itself depends on and so a holon may not own: every
+    dataset-wide graph that is not a content graph (the registries, the catalog,
+    the ontology and taxonomy -- reference those instead -- the audit log and so on)."""
+    content = {conn.graph(legacy) for legacy in LEGACY_ROLE.values()}
+    from .conn import GRAPH_ROLES
+
+    return frozenset(conn.graph(role) for role in GRAPH_ROLES) - content
+
+
+async def adopt_entry(
+    client: FusekiClient,
+    conn: Conn,
+    *,
+    slug: str,
+    label: str | None = None,
+    roles: Sequence[str] | None = None,
+    graphs: Mapping[str, Sequence[str]] | None = None,
+    restricted: bool = False,
+    guid: str | None = None,
+) -> HolonGraphs:
+    """Catalogue a holon over graphs that already exist, so no data moves.
+
+    With no ``graphs`` the holon owns the dataset's own content graphs for ``roles``
+    (default: every role, so the result is the implicit root made explicit: scene,
+    events for both ``event`` and ``fluent``, shapes, named queries, triggers).
+    ``graphs`` (role -> IRIs) replaces the default for a role and adds a role not in
+    ``roles``. A graph another holon owns is refused (409 ``graph_owned``), as is a
+    bridge system graph (400 ``system_graph``). The entry is one atomic write.
+    """
+    validate_slug(slug)
+    chosen: dict[str, list[str]] = {}
+    for role in roles if roles is not None else _ADOPTABLE_ROLES:
+        if role not in LEGACY_ROLE:
+            raise CatalogError(
+                "bad_role", f"unknown holon role {role!r}; expected from {list(HOLON_ROLES)}"
+            )
+        chosen[role] = [conn.graph(LEGACY_ROLE[role])]
+    for role, iris in (graphs or {}).items():
+        if role not in HOLON_ROLES:
+            raise CatalogError(
+                "bad_role", f"unknown holon role {role!r}; expected from {list(HOLON_ROLES)}"
+            )
+        chosen[role] = list(dict.fromkeys(iris))
+    chosen = {role: iris for role, iris in chosen.items() if iris}
+    _validate_roles(list(chosen))
+    flat = [iri for iris in chosen.values() for iri in iris]
+    if len(set(flat)) > MAX_ADOPTED_GRAPHS:
+        raise CatalogError("too_many_graphs", f"adopt at most {MAX_ADOPTED_GRAPHS} graphs at once")
+    system = _system_graphs(conn)
+    for iri in flat:
+        _iri(iri)
+        if iri in system or audit.is_audit_graph(iri, conn.holons_graph) or is_catalog_graph(
+            iri, conn.holons_graph
+        ):
+            raise CatalogError(
+                "system_graph",
+                f"{iri} is a bridge system graph and cannot belong to a holon "
+                "(reference the ontology or taxonomy instead)",
+            )
+    holon = mint_holon_iri(slug, guid=guid)
+
+    async with write_lock.for_conn(conn):
+        snap = await snapshot(client, conn, refresh=True)
+        if slug in snap.by_slug:
+            raise CatalogError("slug_taken", f"slug {slug!r} is already catalogued", status=409)
+        if holon in snap.entries:
+            raise CatalogError("holon_exists", f"{holon} is already catalogued", status=409)
+        owned = sorted({f"{iri} (owned by {snap.owner[iri]})" for iri in flat if iri in snap.owner})
+        if owned:
+            raise CatalogError(
+                "graph_owned", "already owned by another holon: " + "; ".join(owned), status=409
+            )
+        await client.update(
+            conn,
+            entry_insert(
+                conn,
+                holon=holon,
+                slug=slug,
+                label=label,
+                roles=list(chosen),
+                restricted=restricted,
+                graph_iris=chosen,
             ),
         )
         invalidate(conn)

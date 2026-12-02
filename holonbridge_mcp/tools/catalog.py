@@ -100,6 +100,43 @@ async def retire_holon_graph(graph: str) -> dict:
 
 
 @mcp.tool()
+async def adopt_catalog_holon(
+    slug: str,
+    label: str | None = None,
+    roles: list[str] | None = None,
+    graphs: dict[str, list[str]] | None = None,
+    restricted: bool = False,
+) -> dict:
+    """Catalogue a holon over graphs the dataset already has, so nothing moves.
+    Administrator-only.
+
+    With no ``graphs`` the holon owns the dataset's own scene, events, shape,
+    named-query and trigger graphs (``event`` and ``fluent`` share the events graph):
+    the dataset's implicit root made explicit, with a minted ``urn:holon:{slug}-{uuid}``.
+    Use it to name an existing dataset such as ``ds:chloe`` so queries can be scoped to
+    it, reads restricted, it exported, or subordinate holons extracted from it with
+    ``extract_catalog_holon``. ``roles`` limits which of the dataset's own graphs are
+    adopted (must include 'scene'); ``graphs`` (role -> existing graph IRIs) replaces or
+    adds graphs for a role. Refused if another holon already owns a graph or if it is a
+    bridge system graph (registries, catalog, ontology, taxonomy, audit).
+
+    Existing subjects are not rewritten: their IRIs and graphs stay as they are.
+    ``restricted=True`` gates the adopted graphs for everyone but administrators and
+    named readers, so use it deliberately on a whole dataset.
+    """
+    body: dict = {"slug": slug}
+    if label is not None:
+        body["label"] = label
+    if roles is not None:
+        body["roles"] = roles
+    if graphs is not None:
+        body["graphs"] = graphs
+    if restricted:
+        body["restricted"] = True
+    return await _call("POST", "/catalog/adopt", json_body=body)
+
+
+@mcp.tool()
 async def extract_catalog_holon(
     holon: str,
     slug: str,
