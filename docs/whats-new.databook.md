@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.43
+version: 1.0.44
 created: 2026-09-27
 updated: 2026-12-02
 author:
@@ -46,6 +46,27 @@ process:
 
 ## Log
 
+### 2026-12-02 (a catalogued holon takes fluent writes and its own shapes)
+
+- **Fluent updates can target a catalogued holon.** `POST /fluent/update`, `/fluent/transaction`,
+  `GET /fluent/{id}/prior` and the `update_fluent`, `update_fluents` and `get_prior_fluent_value`
+  MCP tools take an optional `holon` (IRI or slug). The ledger entry goes into the holon's first
+  active `fluent` graph and the current value into its first active `scene` graph; nothing is
+  written to the dataset-wide events or scene graphs. The operation mode is read from the holon's
+  own, referenced and dataset ontology graphs. A holon that is not catalogued is a 404, one with no
+  active fluent graph is a 409, and a write is never redirected. The caller needs write access to
+  the holon's two graphs (or a holon-level grant) plus `sequences`. Without `holon` nothing changes,
+  pinned by a golden file.
+- **A value held outside the write graph is refused** instead of leaving two current values.
+- **Writes into a holon's graphs are validated against merged shapes**: its own and referenced
+  shape graphs plus the dataset shapes graph, so the bundled identity, delegation and fluent shapes
+  still apply. An unparseable shapes graph refuses the write rather than validating against fewer.
+- **Portals still govern a catalogued fluent**; the declaration is read from the holon's graphs.
+- **Not yet:** a holon-scoped write lock (writes still serialise on the dataset lock), lifecycle
+  changes for a catalogued holon (lifecycle is dataset-wide, so a catalogued holon is always
+  effectively Active), holon-aware shape resolution in the scheduler, and the optional
+  `split-fluents` migration.
+
 ### 2026-12-02 (a catalogued holon is read from its own graphs)
 
 - **`GET /holon` and `get_holon` read a catalogued holon from its own and referenced graphs.** The
@@ -57,9 +78,9 @@ process:
   frontmatter reports them under `catalog`. A holon with no catalog entry reads exactly as
   before.
 - **`GET /graphs` marks graphs a holon owns** with `holon`, `holonRole` and `graphStatus`.
-- **Not yet:** children held in other holons' graphs are not listed as neighbours, lifecycle is
-  still read from the dataset-wide graphs, and writes into a catalogued holon still validate
-  against the dataset shapes graph (Phase 4).
+- **Not yet:** children held in other holons' graphs are not listed as neighbours, and lifecycle
+  is dataset-wide, so lifecycle changes cannot be applied to a catalogued holon. (Writes now
+  validate against merged shapes; see the Phase 4 entry above.)
 
 ### 2026-12-02 (any caller could read every graph through Jena's union graph name)
 
@@ -982,10 +1003,16 @@ process:
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
 
+hb:release-2026-12-02-e a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "A catalogued holon takes fluent writes and is validated against its own shapes" ;
+    dcterms:description "fluent.FluentGraphs names the graphs one fluent write touches: ledger (first active own fluent graph), scene (first active own scene graph), state and history (the scene and fluent read scopes), ontology and shapes. update_fluent, update_fluents, prior_value, POST /fluent/update, /fluent/transaction, GET /fluent/{id}/prior and the matching MCP tools take an optional holon; the ACL check covers ledger, scene and sequences. A holon with no active fluent graph is refused (409) and a write is never redirected to a dataset-wide graph; ensure_scene_home refuses a write when the current value sits in another scene graph. shacl.load_shapes merges several shape graphs and fails closed on an unparseable one; ingest.default_shapes_for resolves a holon-owned target to its own and referenced shapes plus the dataset shapes graph. portal.governing_portals reads the fluent declaration from the holon's graphs, since otherwise a portal would not govern a catalogued fluent. Without a holon every query is unchanged, pinned by a golden file. Known limits: writes still take the dataset lock, lifecycle is dataset-wide and cannot be applied to a catalogued holon, a value in a retired scene graph is not detected, merged shapes union same-IRI constraints, no split-fluents route, scheduler shape resolution and structural_freeze not changed. Tested on rdflib and stubs with pyshacl for gated cases, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
 hb:release-2026-12-02-d a hb:ReleaseNote ;
     dcterms:date "2026-12-02"^^xsd:date ;
     rdfs:label "A catalogued holon is read from its own and referenced graphs" ;
-    dcterms:description "persona_scope.resolve_scope_graphs takes an optional catalogued holon and replaces only the ground-truth tier with the holon's scene graphs: own graphs share one rank (their union), each referenced graph takes its own lower rank in reference order, and persona tiers stay above. ScopedGraph gains source (own, referenced or None). holon.py as_of_query, _list_mode_fluents and _boundary_shapes take a ReadGraphs built from the catalog and emit VALUES ?g GRAPH ?g blocks via rdfutil.in_graphs, which refuses an unsafe IRI; fluent history is read through the fluent role, predicate discovery reads referenced ontology graphs plus the dataset ontology, and boundary shapes read own and referenced shape graphs plus the dataset shapes graph. get_holon frontmatter gains a catalog block and a graph.graphs list; graph.named_graph and scene_graph stay, set to the holon's first own scene graph. GET /holon resolves the IRI through the catalog (a slug works); GET /graphs annotates owned graphs. A holon with no catalog entry and the implicit root emit byte-identical queries, pinned by a golden file captured before the change. Known limits: inbound neighbours held in other holons' graphs are not listed, references are not transitive, a predicate chain must sit in one ontology graph, lifecycle still reads the dataset-wide graphs, as-of is ground truth only. Tested on rdflib with a non-union default graph, not a live Jena." ;
+    dcterms:description "persona_scope.resolve_scope_graphs takes an optional catalogued holon and replaces only the ground-truth tier with the holon's scene graphs: own graphs share one rank (their union), each referenced graph takes its own lower rank in reference order, and persona tiers stay above. ScopedGraph gains source (own, referenced or None). holon.py as_of_query, _list_mode_fluents and _boundary_shapes take a ReadGraphs built from the catalog and emit VALUES ?g GRAPH ?g blocks via rdfutil.in_graphs, which refuses an unsafe IRI; fluent history is read through the fluent role, predicate discovery reads referenced ontology graphs plus the dataset ontology, and boundary shapes read own and referenced shape graphs plus the dataset shapes graph. get_holon frontmatter gains a catalog block and a graph.graphs list; graph.named_graph and scene_graph stay, set to the holon's first own scene graph. GET /holon resolves the IRI through the catalog (a slug works); GET /graphs annotates owned graphs. A holon with no catalog entry and the implicit root emit byte-identical queries, pinned by a golden file captured before the change. Known limits: inbound neighbours held in other holons' graphs are not listed, references are not transitive, a predicate chain must sit in one ontology graph, lifecycle is dataset-wide and cannot be applied to a catalogued holon, as-of is ground truth only. Tested on rdflib with a non-union default graph, not a live Jena." ;
     rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-02-c a hb:ReleaseNote ;

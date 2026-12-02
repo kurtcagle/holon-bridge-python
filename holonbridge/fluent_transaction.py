@@ -64,6 +64,7 @@ from .fluent import (
     GATE_SCOPES,
     _PREFIXES,
     FluentError,
+    FluentGraphs,
     FluentUpdateResult,
     Operation,
     TypedValue,
@@ -76,7 +77,10 @@ from .fluent import (
     _read_operation_mode,
     _render_input,
     _VALID_OPS,
+    _g,
+    _legacy_unless,
     _where,
+    ensure_scene_home,
 )
 from .fuseki import FusekiClient
 from .turtle import escape_literal
@@ -130,8 +134,14 @@ async def update_fluents(
     traveller: str | None = None,
     attempts: int = 8,
     gate_scope: str = GATE_SCOPE_ASSERTION,
+    graphs: FluentGraphs | None = None,
 ) -> TransactionResult:
-    """Apply ``ops`` as one unit: all of them, or none (see the module docs)."""
+    """Apply ``ops`` as one unit: all of them, or none (see the module docs).
+
+    ``graphs`` is a catalogued holon's :class:`~holonbridge.fluent.FluentGraphs`;
+    every member is then a fluent of that one holon. ``None`` is the dataset-wide
+    graphs, as before."""
+    g = _legacy_unless(conn, graphs)
     if gate_scope not in GATE_SCOPES:
         raise FluentError(f"gate_scope must be one of {', '.join(GATE_SCOPES)}, not {gate_scope!r}")
     if not ops:
@@ -148,7 +158,7 @@ async def update_fluents(
 
     modes = {}
     for op in ops:
-        mode = await _read_operation_mode(client, conn, fluent=op.fluent)
+        mode = await _read_operation_mode(client, conn, fluent=op.fluent, **_g(g))
         if op.operation not in _VALID_OPS[mode]:
             raise FluentError(
                 f"{op.operation.value} is not valid for a {mode.value} fluent (<{op.fluent}>)"
@@ -156,10 +166,11 @@ async def update_fluents(
         modes[op.fluent] = mode
 
     asserted_dt = asserted_datetime or datetime.now(timezone.utc)
-    events_graph = conn.graph("events")
-    scene_graph = conn.scene_graph
+    events_graph = g.ledger
+    scene_graph = g.scene
+    await ensure_scene_home(client, conn, g, [op.fluent for op in ops])
 
-    shapes_turtle = await client.get_graph(conn, conn.shapes_graph)
+    shapes_turtle = await shacl_mod.load_shapes(client, conn, g.shapes_ref)
     gated = bool(shapes_turtle.strip())
     if gated:
         try:
@@ -172,7 +183,9 @@ async def update_fluents(
     for _ in range(attempts):
         planned = []
         for op in ops:
-            current, current_assertion = await _read_current(client, conn, fluent=op.fluent)
+            current, current_assertion = await _read_current(
+                client, conn, fluent=op.fluent, **_g(g)
+            )
             if op.expect is not None and (
                 current is None
                 or current.kind != op.expect.kind
@@ -184,7 +197,7 @@ async def update_fluents(
                     "nothing was written"
                 )
             if op.operation is Operation.LIST_REMOVE and not await _is_list_member(
-                client, conn, fluent=op.fluent, value=op.value, is_iri=op.is_iri
+                client, conn, fluent=op.fluent, value=op.value, is_iri=op.is_iri, **_g(g)
             ):
                 raise FluentError(
                     f"<{op.fluent}> does not have {op.value} in its list; nothing to remove"
@@ -282,13 +295,14 @@ INSERT {{
                     scene_update=scene_update,
                     shapes_turtle=shapes_turtle,
                     gate_scope=gate_scope,
+                    **_g(g),
                 )
             except _CandidateDidNotFire:
                 continue
             if report.blocking:
                 raise FluentError(
                     f"transaction over {len(ops)} fluent(s) rejected by shapes graph "
-                    f"<{conn.shapes_graph}> ({len(report.blocking)} violation(s)); nothing "
+                    f"<{shacl_mod.shapes_label(g.shapes_ref)}> ({len(report.blocking)} violation(s)); nothing "
                     "live was touched -- checked on a scratch copy first",
                     report=report,
                 )

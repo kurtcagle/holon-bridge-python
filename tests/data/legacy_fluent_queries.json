@@ -1,0 +1,432 @@
+{
+ "gated": [
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?mode WHERE { GRAPH <urn:ds:holons> { <urn:ds:fluent:score> holon:fluentProperty ?prop . } GRAPH <urn:ds:ontology> { ?prop holon:fluentOperationMode ?modeIri . } BIND(STRAFTER(STR(?modeIri), \"https://w3id.org/holon/\") AS ?mode) } LIMIT 1"
+  ],
+  [
+   "get_graph",
+   "urn:ds:shacl"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?assertion WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?value . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?assertion . } } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> a seq:Sequence ; rdfs:label \"event\" ; seq:prefix \"event\" ; seq:pad 4 ; seq:value \"1\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"0\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-event-0001> a hmint:MintedIdentifier ; hmint:hasIdentifier \"event-0001\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/event> ; hmint:hasPurpose \"hevt:StateAssertion for <urn:ds:fluent:score>, operation Set\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "update",
+   "COPY SILENT GRAPH <urn:ds:events> TO <urn:ds:scratch:fluent-<HEX>:events>"
+  ],
+  [
+   "update",
+   "COPY SILENT GRAPH <urn:ds:scene> TO <urn:ds:scratch:fluent-<HEX>:scene>"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:scratch:fluent-<HEX>:events> { <urn:local:ds:id-event-0001> a hevt:StateAssertion ; hevt:oldValue \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:hasValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed> . } } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } } INSERT { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0001> . } } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "construct",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> CONSTRUCT { ?assertion ?p ?o . } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:events> { ?assertion hevt:forFluent <urn:ds:fluent:score> ; ?p ?o . FILTER NOT EXISTS { ?assertion hevt:invalidatedAt ?anyInvalidation } FILTER NOT EXISTS { ?later hevt:supersedes ?assertion } } }"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:events> { <urn:local:ds:id-event-0001> a hevt:StateAssertion ; hevt:oldValue \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:hasValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } } INSERT { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0001> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:events> { <urn:local:ds:id-event-0001> a hevt:StateAssertion ; hevt:hasValue ?value . } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?priorValue WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentAssertion ?current . } GRAPH <urn:ds:events> { ?current hevt:supersedes ?priorAssertion . ?priorAssertion hevt:hasValue ?priorValue . } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?mode WHERE { GRAPH <urn:ds:holons> { <urn:ds:fluent:score> holon:fluentProperty ?prop . } GRAPH <urn:ds:ontology> { ?prop holon:fluentOperationMode ?modeIri . } BIND(STRAFTER(STR(?modeIri), \"https://w3id.org/holon/\") AS ?mode) } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?mode WHERE { GRAPH <urn:ds:holons> { <urn:ds:fluent:fuel> holon:fluentProperty ?prop . } GRAPH <urn:ds:ontology> { ?prop holon:fluentOperationMode ?modeIri . } BIND(STRAFTER(STR(?modeIri), \"https://w3id.org/holon/\") AS ?mode) } LIMIT 1"
+  ],
+  [
+   "get_graph",
+   "urn:ds:shacl"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?assertion WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?value . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?assertion . } } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> a seq:Sequence ; rdfs:label \"event\" ; seq:prefix \"event\" ; seq:pad 4 ; seq:value \"2\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"1\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-event-0002> a hmint:MintedIdentifier ; hmint:hasIdentifier \"event-0002\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/event> ; hmint:hasPurpose \"hevt:StateAssertion for <urn:ds:fluent:score>, operation Set, in a transaction\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?assertion WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:fuel> holon:currentValue ?value . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?assertion . } } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> a seq:Sequence ; rdfs:label \"event\" ; seq:prefix \"event\" ; seq:pad 4 ; seq:value \"3\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"2\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-event-0003> a hmint:MintedIdentifier ; hmint:hasIdentifier \"event-0003\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/event> ; hmint:hasPurpose \"hevt:StateAssertion for <urn:ds:fluent:fuel>, operation Insert, in a transaction\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?old . <https://w3id.org/holon/sequence/transaction> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> a seq:Sequence ; rdfs:label \"transaction\" ; seq:prefix \"transaction\" ; seq:pad 4 ; seq:value \"1\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"0\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-transaction-0001> a hmint:MintedIdentifier ; hmint:hasIdentifier \"transaction-0001\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/transaction> ; hmint:hasPurpose \"hevt:Transaction over 2 fluent(s)\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "update",
+   "COPY SILENT GRAPH <urn:ds:events> TO <urn:ds:scratch:fluent-<HEX>:events>"
+  ],
+  [
+   "update",
+   "COPY SILENT GRAPH <urn:ds:scene> TO <urn:ds:scratch:fluent-<HEX>:scene>"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:scratch:fluent-<HEX>:events> { <urn:local:ds:id-event-0002> a hevt:StateAssertion ; hevt:oldValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:hasValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0002> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:local:ds:id-event-0001> . <urn:local:ds:id-event-0003> a hevt:StateAssertion ; hevt:oldValue \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:deltaValue \"5\"^^xsd:integer ; hevt:hasValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:operation hevt:Insert ; hevt:forFluent <urn:ds:fluent:fuel> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0003> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed-fuel> . <urn:local:ds:id-transaction-0001> a hevt:Transaction ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:assertedBy <urn:ds:person:a> . } } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } } INSERT { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0002> . <urn:ds:fluent:fuel> holon:currentValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; holon:currentAssertion <urn:local:ds:id-event-0003> . } } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "construct",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> CONSTRUCT { ?assertion ?p ?o . } WHERE { VALUES ?scopedFluent { <urn:ds:fluent:score> <urn:ds:fluent:fuel> } GRAPH <urn:ds:scratch:fluent-<HEX>:events> { ?assertion hevt:forFluent ?scopedFluent ; ?p ?o . FILTER NOT EXISTS { ?assertion hevt:invalidatedAt ?anyInvalidation } FILTER NOT EXISTS { ?later hevt:supersedes ?assertion } } }"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:events> { <urn:local:ds:id-event-0002> a hevt:StateAssertion ; hevt:oldValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:hasValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0002> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:local:ds:id-event-0001> . <urn:local:ds:id-event-0003> a hevt:StateAssertion ; hevt:oldValue \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:deltaValue \"5\"^^xsd:integer ; hevt:hasValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:operation hevt:Insert ; hevt:forFluent <urn:ds:fluent:fuel> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0003> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed-fuel> . <urn:local:ds:id-transaction-0001> a hevt:Transaction ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:assertedBy <urn:ds:person:a> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } } INSERT { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0002> . <urn:ds:fluent:fuel> holon:currentValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; holon:currentAssertion <urn:local:ds:id-event-0003> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?tx WHERE { GRAPH <urn:ds:events> { <urn:local:ds:id-transaction-0001> a hevt:Transaction . BIND(<urn:local:ds:id-transaction-0001> AS ?tx) } } LIMIT 1"
+  ]
+ ],
+ "holder": [
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?mode WHERE { GRAPH <urn:ds:holons> { <urn:ds:fluent:score> holon:fluentProperty ?prop . } GRAPH <urn:ds:ontology> { ?prop holon:fluentOperationMode ?modeIri . } BIND(STRAFTER(STR(?modeIri), \"https://w3id.org/holon/\") AS ?mode) } LIMIT 1"
+  ],
+  [
+   "get_graph",
+   "urn:ds:shacl"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?assertion WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?value . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?assertion . } } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> a seq:Sequence ; rdfs:label \"event\" ; seq:prefix \"event\" ; seq:pad 4 ; seq:value \"1\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"0\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-event-0001> a hmint:MintedIdentifier ; hmint:hasIdentifier \"event-0001\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/event> ; hmint:hasPurpose \"hevt:StateAssertion for <urn:ds:fluent:score>, operation Set\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "update",
+   "COPY SILENT GRAPH <urn:ds:events> TO <urn:ds:scratch:fluent-<HEX>:events>"
+  ],
+  [
+   "update",
+   "COPY SILENT GRAPH <urn:ds:scene> TO <urn:ds:scratch:fluent-<HEX>:scene>"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:scratch:fluent-<HEX>:events> { <urn:local:ds:id-event-0001> a hevt:StateAssertion ; hevt:oldValue \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:hasValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed> . } } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } } INSERT { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0001> . } } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "construct",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> CONSTRUCT { ?assertion ?p ?o . } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:events> { ?assertion hevt:forFluent <urn:ds:fluent:score> ; ?p ?o . FILTER NOT EXISTS { ?assertion hevt:invalidatedAt ?anyInvalidation } FILTER NOT EXISTS { ?later hevt:supersedes ?assertion } } }"
+  ],
+  [
+   "construct",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> CONSTRUCT { ?s ?p ?o . } WHERE { { GRAPH <urn:ds:holons> { ?s ?linkToFluent <urn:ds:fluent:score> . ?s ?p ?o . } } UNION { GRAPH <urn:ds:holons> { ?holder ?linkToFluent <urn:ds:fluent:score> . ?holder ?linkToSibling ?s . ?s a holon:Fluent ; ?p ?o . } } UNION { GRAPH <urn:ds:holons> { ?holder ?linkToFluent <urn:ds:fluent:score> . ?holder ?linkToSibling ?s . ?s a holon:Fluent . } GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { ?s ?p ?o . FILTER (?p IN (holon:currentValue, holon:currentAssertion)) } } UNION { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?s . } FILTER (isIRI(?s)) GRAPH <urn:ds:holons> { ?s ?p ?o . } } }"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:events> { <urn:local:ds:id-event-0001> a hevt:StateAssertion ; hevt:oldValue \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:hasValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } } INSERT { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0001> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:events> { <urn:local:ds:id-event-0001> a hevt:StateAssertion ; hevt:hasValue ?value . } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?priorValue WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentAssertion ?current . } GRAPH <urn:ds:events> { ?current hevt:supersedes ?priorAssertion . ?priorAssertion hevt:hasValue ?priorValue . } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?mode WHERE { GRAPH <urn:ds:holons> { <urn:ds:fluent:score> holon:fluentProperty ?prop . } GRAPH <urn:ds:ontology> { ?prop holon:fluentOperationMode ?modeIri . } BIND(STRAFTER(STR(?modeIri), \"https://w3id.org/holon/\") AS ?mode) } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?mode WHERE { GRAPH <urn:ds:holons> { <urn:ds:fluent:fuel> holon:fluentProperty ?prop . } GRAPH <urn:ds:ontology> { ?prop holon:fluentOperationMode ?modeIri . } BIND(STRAFTER(STR(?modeIri), \"https://w3id.org/holon/\") AS ?mode) } LIMIT 1"
+  ],
+  [
+   "get_graph",
+   "urn:ds:shacl"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?assertion WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?value . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?assertion . } } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> a seq:Sequence ; rdfs:label \"event\" ; seq:prefix \"event\" ; seq:pad 4 ; seq:value \"2\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"1\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-event-0002> a hmint:MintedIdentifier ; hmint:hasIdentifier \"event-0002\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/event> ; hmint:hasPurpose \"hevt:StateAssertion for <urn:ds:fluent:score>, operation Set, in a transaction\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?assertion WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:fuel> holon:currentValue ?value . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?assertion . } } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> a seq:Sequence ; rdfs:label \"event\" ; seq:prefix \"event\" ; seq:pad 4 ; seq:value \"3\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"2\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-event-0003> a hmint:MintedIdentifier ; hmint:hasIdentifier \"event-0003\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/event> ; hmint:hasPurpose \"hevt:StateAssertion for <urn:ds:fluent:fuel>, operation Insert, in a transaction\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?old . <https://w3id.org/holon/sequence/transaction> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> a seq:Sequence ; rdfs:label \"transaction\" ; seq:prefix \"transaction\" ; seq:pad 4 ; seq:value \"1\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"0\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-transaction-0001> a hmint:MintedIdentifier ; hmint:hasIdentifier \"transaction-0001\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/transaction> ; hmint:hasPurpose \"hevt:Transaction over 2 fluent(s)\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "update",
+   "COPY SILENT GRAPH <urn:ds:events> TO <urn:ds:scratch:fluent-<HEX>:events>"
+  ],
+  [
+   "update",
+   "COPY SILENT GRAPH <urn:ds:scene> TO <urn:ds:scratch:fluent-<HEX>:scene>"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:scratch:fluent-<HEX>:events> { <urn:local:ds:id-event-0002> a hevt:StateAssertion ; hevt:oldValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:hasValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0002> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:local:ds:id-event-0001> . <urn:local:ds:id-event-0003> a hevt:StateAssertion ; hevt:oldValue \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:deltaValue \"5\"^^xsd:integer ; hevt:hasValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:operation hevt:Insert ; hevt:forFluent <urn:ds:fluent:fuel> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0003> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed-fuel> . <urn:local:ds:id-transaction-0001> a hevt:Transaction ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:assertedBy <urn:ds:person:a> . } } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } } INSERT { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0002> . <urn:ds:fluent:fuel> holon:currentValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; holon:currentAssertion <urn:local:ds:id-event-0003> . } } WHERE { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "construct",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> CONSTRUCT { ?assertion ?p ?o . } WHERE { VALUES ?scopedFluent { <urn:ds:fluent:score> <urn:ds:fluent:fuel> } GRAPH <urn:ds:scratch:fluent-<HEX>:events> { ?assertion hevt:forFluent ?scopedFluent ; ?p ?o . FILTER NOT EXISTS { ?assertion hevt:invalidatedAt ?anyInvalidation } FILTER NOT EXISTS { ?later hevt:supersedes ?assertion } } }"
+  ],
+  [
+   "construct",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> CONSTRUCT { ?s ?p ?o . } WHERE { { GRAPH <urn:ds:holons> { ?s ?linkToFluent <urn:ds:fluent:score> . ?s ?p ?o . } } UNION { GRAPH <urn:ds:holons> { ?holder ?linkToFluent <urn:ds:fluent:score> . ?holder ?linkToSibling ?s . ?s a holon:Fluent ; ?p ?o . } } UNION { GRAPH <urn:ds:holons> { ?holder ?linkToFluent <urn:ds:fluent:score> . ?holder ?linkToSibling ?s . ?s a holon:Fluent . } GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { ?s ?p ?o . FILTER (?p IN (holon:currentValue, holon:currentAssertion)) } } UNION { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:score> holon:currentValue ?s . } FILTER (isIRI(?s)) GRAPH <urn:ds:holons> { ?s ?p ?o . } } }"
+  ],
+  [
+   "construct",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> CONSTRUCT { ?s ?p ?o . } WHERE { { GRAPH <urn:ds:holons> { ?s ?linkToFluent <urn:ds:fluent:fuel> . ?s ?p ?o . } } UNION { GRAPH <urn:ds:holons> { ?holder ?linkToFluent <urn:ds:fluent:fuel> . ?holder ?linkToSibling ?s . ?s a holon:Fluent ; ?p ?o . } } UNION { GRAPH <urn:ds:holons> { ?holder ?linkToFluent <urn:ds:fluent:fuel> . ?holder ?linkToSibling ?s . ?s a holon:Fluent . } GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { ?s ?p ?o . FILTER (?p IN (holon:currentValue, holon:currentAssertion)) } } UNION { GRAPH <urn:ds:scratch:fluent-<HEX>:scene> { <urn:ds:fluent:fuel> holon:currentValue ?s . } FILTER (isIRI(?s)) GRAPH <urn:ds:holons> { ?s ?p ?o . } } }"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:events> { <urn:local:ds:id-event-0002> a hevt:StateAssertion ; hevt:oldValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:hasValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0002> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:local:ds:id-event-0001> . <urn:local:ds:id-event-0003> a hevt:StateAssertion ; hevt:oldValue \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:deltaValue \"5\"^^xsd:integer ; hevt:hasValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:operation hevt:Insert ; hevt:forFluent <urn:ds:fluent:fuel> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0003> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed-fuel> . <urn:local:ds:id-transaction-0001> a hevt:Transaction ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:assertedBy <urn:ds:person:a> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } } INSERT { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0002> . <urn:ds:fluent:fuel> holon:currentValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; holon:currentAssertion <urn:local:ds:id-event-0003> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?tx WHERE { GRAPH <urn:ds:events> { <urn:local:ds:id-transaction-0001> a hevt:Transaction . BIND(<urn:local:ds:id-transaction-0001> AS ?tx) } } LIMIT 1"
+  ]
+ ],
+ "ungated": [
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?mode WHERE { GRAPH <urn:ds:holons> { <urn:ds:fluent:score> holon:fluentProperty ?prop . } GRAPH <urn:ds:ontology> { ?prop holon:fluentOperationMode ?modeIri . } BIND(STRAFTER(STR(?modeIri), \"https://w3id.org/holon/\") AS ?mode) } LIMIT 1"
+  ],
+  [
+   "get_graph",
+   "urn:ds:shacl"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?assertion WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?value . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?assertion . } } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> a seq:Sequence ; rdfs:label \"event\" ; seq:prefix \"event\" ; seq:pad 4 ; seq:value \"1\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"0\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-event-0001> a hmint:MintedIdentifier ; hmint:hasIdentifier \"event-0001\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/event> ; hmint:hasPurpose \"hevt:StateAssertion for <urn:ds:fluent:score>, operation Set\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:events> { <urn:local:ds:id-event-0001> a hevt:StateAssertion ; hevt:oldValue \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:hasValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } } INSERT { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0001> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion . } FILTER (?existingValue = \"1\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:events> { <urn:local:ds:id-event-0001> a hevt:StateAssertion ; hevt:hasValue ?value . } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?priorValue WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentAssertion ?current . } GRAPH <urn:ds:events> { ?current hevt:supersedes ?priorAssertion . ?priorAssertion hevt:hasValue ?priorValue . } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?mode WHERE { GRAPH <urn:ds:holons> { <urn:ds:fluent:score> holon:fluentProperty ?prop . } GRAPH <urn:ds:ontology> { ?prop holon:fluentOperationMode ?modeIri . } BIND(STRAFTER(STR(?modeIri), \"https://w3id.org/holon/\") AS ?mode) } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?mode WHERE { GRAPH <urn:ds:holons> { <urn:ds:fluent:fuel> holon:fluentProperty ?prop . } GRAPH <urn:ds:ontology> { ?prop holon:fluentOperationMode ?modeIri . } BIND(STRAFTER(STR(?modeIri), \"https://w3id.org/holon/\") AS ?mode) } LIMIT 1"
+  ],
+  [
+   "get_graph",
+   "urn:ds:shacl"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?assertion WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?value . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?assertion . } } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> a seq:Sequence ; rdfs:label \"event\" ; seq:prefix \"event\" ; seq:pad 4 ; seq:value \"2\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"1\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-event-0002> a hmint:MintedIdentifier ; hmint:hasIdentifier \"event-0002\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/event> ; hmint:hasPurpose \"hevt:StateAssertion for <urn:ds:fluent:score>, operation Set, in a transaction\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?assertion WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:fuel> holon:currentValue ?value . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?assertion . } } } LIMIT 1"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> a seq:Sequence ; rdfs:label \"event\" ; seq:prefix \"event\" ; seq:pad 4 ; seq:value \"3\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"2\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/event> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-event-0003> a hmint:MintedIdentifier ; hmint:hasIdentifier \"event-0003\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/event> ; hmint:hasPurpose \"hevt:StateAssertion for <urn:ds:fluent:fuel>, operation Insert, in a transaction\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?value . } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?old . <https://w3id.org/holon/sequence/transaction> seq:mintToken ?oldToken . } } INSERT { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> a seq:Sequence ; rdfs:label \"transaction\" ; seq:prefix \"transaction\" ; seq:pad 4 ; seq:value \"1\"^^xsd:integer ; seq:mintToken \"<HEX>\" . } } WHERE { OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?old . } } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:mintToken ?oldToken . } } FILTER ( !BOUND(?old) || ?old = \"0\"^^xsd:integer ) }"
+  ],
+  [
+   "select",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?value ?token WHERE { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:value ?value . } OPTIONAL { GRAPH <urn:ds:sequences> { <https://w3id.org/holon/sequence/transaction> seq:mintToken ?token . } } } LIMIT 1"
+  ],
+  [
+   "update",
+   "PREFIX seq: <https://w3id.org/holon/sequence/> PREFIX hmint: <https://w3id.org/holon/mint#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH <urn:ds:sequences> { <urn:local:ds:id-transaction-0001> a hmint:MintedIdentifier ; hmint:hasIdentifier \"transaction-0001\"^^xsd:string ; hmint:hasSequence <https://w3id.org/holon/sequence/transaction> ; hmint:hasPurpose \"hevt:Transaction over 2 fluent(s)\" ; hmint:hasGenerationDate \"<TS>\"^^xsd:dateTime ; hmint:authorisedBy <urn:ds:person:a> . } }"
+  ],
+  [
+   "update",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT { GRAPH <urn:ds:events> { <urn:local:ds:id-event-0002> a hevt:StateAssertion ; hevt:oldValue \"2\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:hasValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; hevt:operation hevt:Set ; hevt:forFluent <urn:ds:fluent:score> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0002> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:local:ds:id-event-0001> . <urn:local:ds:id-event-0003> a hevt:StateAssertion ; hevt:oldValue \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:deltaValue \"5\"^^xsd:integer ; hevt:hasValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; hevt:operation hevt:Insert ; hevt:forFluent <urn:ds:fluent:fuel> ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:sequenceId <urn:local:ds:id-event-0003> ; hevt:inTransaction <urn:local:ds:id-transaction-0001> ; hevt:assertedBy <urn:ds:person:a> ; hevt:supersedes <urn:ds:assertion:seed-fuel> . <urn:local:ds:id-transaction-0001> a hevt:Transaction ; hevt:assertedDateTime \"<TS>\"^^xsd:dateTime ; hevt:insertedAt \"<TS>\"^^xsd:dateTime ; hevt:assertedBy <urn:ds:person:a> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } } ; DELETE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } } INSERT { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue \"3\"^^<http://www.w3.org/2001/XMLSchema#integer> ; holon:currentAssertion <urn:local:ds:id-event-0002> . <urn:ds:fluent:fuel> holon:currentValue \"15\"^^<http://www.w3.org/2001/XMLSchema#decimal> ; holon:currentAssertion <urn:local:ds:id-event-0003> . } } WHERE { GRAPH <urn:ds:scene> { <urn:ds:fluent:score> holon:currentValue ?existingValue0 . OPTIONAL { <urn:ds:fluent:score> holon:currentAssertion ?existingAssertion0 . } FILTER (?existingValue0 = \"2\"^^<http://www.w3.org/2001/XMLSchema#integer>) <urn:ds:fluent:fuel> holon:currentValue ?existingValue1 . OPTIONAL { <urn:ds:fluent:fuel> holon:currentAssertion ?existingAssertion1 . } FILTER (?existingValue1 = \"10\"^^<http://www.w3.org/2001/XMLSchema#decimal>) } }"
+  ],
+  [
+   "select",
+   "PREFIX holon: <https://w3id.org/holon/> PREFIX hevt: <https://w3id.org/holon/event/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT ?tx WHERE { GRAPH <urn:ds:events> { <urn:local:ds:id-transaction-0001> a hevt:Transaction . BIND(<urn:local:ds:id-transaction-0001> AS ?tx) } } LIMIT 1"
+  ]
+ ]
+}

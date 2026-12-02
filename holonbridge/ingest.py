@@ -73,6 +73,7 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from . import audit
+from . import holon_catalog as hc
 from . import shacl as shacl_mod
 from . import write_lock
 from .acl import Animus, check_replace, check_write
@@ -120,6 +121,26 @@ async def _replace_sizes(
     finally:
         await client.drop_graph(conn, scratch)
     return before, after
+
+
+async def default_shapes_for(
+    client: FusekiClient, conn: Conn, graph_iri: str
+) -> str | tuple[str, ...]:
+    """The shapes a write into ``graph_iri`` is validated against when the caller
+    names none.
+
+    The dataset shapes graph, unless a catalogued holon owns the target. A holon's
+    writes are validated against its own and referenced shape graphs *and* the
+    dataset shapes graph, merged (see ``shacl.load_shapes``): the dataset's bundled
+    shapes (identity, delegation, fluent) keep applying, and the holon adds to
+    them. Resolving to just the holon's graph would have dropped them.
+    """
+    owner = await hc.owner_of(client, conn, graph_iri)
+    entry = await hc.resolve(client, conn, owner) if owner else None
+    if entry is None:
+        return conn.shapes_graph
+    shapes = hc.merge_unique((e.iri for e in entry.read_scope("shape")), [conn.shapes_graph])
+    return shapes[0] if len(shapes) == 1 else shapes
 
 
 async def write_turtle_to_graph(
@@ -194,9 +215,12 @@ async def write_turtle_to_graph(
         payload=turtle_graph(turtle) if mode == "replace" else None,
     )
 
-    resolved_shapes_graph = shapes_graph
+    resolved_shapes_graph: str | tuple[str, ...] | None = shapes_graph
     if resolved_shapes_graph is None and shacl_required:
-        resolved_shapes_graph = conn.shapes_graph
+        try:
+            resolved_shapes_graph = await default_shapes_for(client, conn, graph_iri)
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
 
     async with write_lock.for_conn(conn):
         report_payload = None

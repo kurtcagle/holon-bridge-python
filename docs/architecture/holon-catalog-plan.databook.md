@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.4.0
+version: 0.5.0
 created: 2026-12-01
 updated: 2026-12-02
 author:
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phases-1-3-implemented
+status: phases-1-4-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -334,40 +334,55 @@ Limits to know about, none fixed here:
 - **A predicate chain must sit in one ontology graph.** `rdfs:subPropertyOf*` runs inside one
   graph at a time, the same limit as Jena's SHACL flattening. A sub-property declared next to
   its root in one graph works; a chain that crosses graphs does not.
-- **Lifecycle is still dataset-wide.** `read_state` and the tombstone filter read the dataset
-  holons and scene graphs, so a catalogued holon reads as Active and tombstoned neighbours are
-  not hidden. It moves with the write path in Phase 4.
+- **Lifecycle is not holon-aware.** `holon_exists`, `write_block`, `tombstoned_filter` and
+  `set_holon_lifecycle` read and write the dataset-wide holons and scene graphs, so lifecycle
+  changes cannot be applied to a catalogued holon, and it is effectively always Active. Phase 4
+  did not change this (see the Phase 4 limits).
 - As-of reads are still ground truth only, as before.
 - Tested on rdflib with the default graph not a union; no live Jena run of the catalogued
   queries.
 
-### Phase 4 — Fluent and validation (L)
+### Phase 4 — Fluent and validation (L) — implemented
 
-- `fluent.py`, `fluent_transaction.py`, `routes/fluent.py`: take a `HolonGraphs`
-  instead of `conn.graph("events")`, `conn.scene_graph`, `conn.shapes_graph`; the
-  ACL check iterates the resolved graphs plus `sequences`.
-- Address fluent history through the `fluent` role (D8). The writer asks for the
-  holon's `fluent` graphs and its `scene` graphs; it never asks for "events" to
-  find state history. `as_of_query` and `_list_mode_fluents` read the `fluent`
-  role. Event-log writers (`create_message`, ingestion and acceptance records)
-  use the `event` role. For legacy holons both roles resolve to the same graph,
-  so behaviour is unchanged.
-- `holon:hasFluentGraph` is added to the vocabulary. New holons created in
-  Phase 2 onwards are given separate fluent and event graphs.
-- Add an optional, separate step (later, per holon): `POST
-  /catalog/holon/{id}/split-fluents` moves `hevt:StateAssertion` resources and
-  their properties from the shared graph into a new fluent graph in one atomic
-  update, then edits the catalog entry. Not needed for Phase 4 to ship.
-- `shacl.py`: holon context for validation is the referenced ontology and
-  taxonomy graphs plus sibling graphs, merged into a scratch copy as today. Keep
-  `_reject_graph_crossing_constraints`.
-- `scheduler/proposer.py` and `scheduler/runner.py`: resolve the shapes graph by
-  holon.
-- Check `structural_freeze._protected_triples`, which already takes a graph and
-  should need little.
-- Tests: the `test_fluent_*` family and `test_shacl_context.py`, plus a test that
-  a holon with `fluent` and `event` mapped to one graph and one with them mapped
-  to two graphs return identical as-of results for the same history.
+What shipped:
+
+- `fluent.FluentGraphs` names the graphs one fluent write touches: `ledger` (the holon's
+  first active own `fluent` graph), `scene` (its first active own `scene` graph), `state`
+  (the scene read scope), `history` (the fluent read scope), `ontology` and `shapes`. For a
+  holon with no catalog entry it is the legacy graphs and every query is unchanged, pinned by
+  a golden file (`tests/data/legacy_fluent_queries.json`). `for_holon` refuses a holon with
+  no active `fluent` graph (409); a write never falls back to a dataset-wide graph.
+- `update_fluent`, `update_fluents` and `prior_value` take `graphs`. The operation mode is
+  read from the holon's scene graphs, its referenced ontology graphs and the dataset
+  ontology. `POST /fluent/update`, `/fluent/transaction` and `GET /fluent/{id}/prior` take
+  `holon` (IRI or slug), as do the MCP tools. The ACL check covers `[ledger, scene,
+  sequences]`, so a holon-level grant works.
+- A fluent's current value must live in the holon's write scene graph. `ensure_scene_home`
+  refuses a write when the value is held in another scene graph the holon reads, instead of
+  leaving two values.
+- `shacl.load_shapes` merges several shape graphs (each parsed on its own, unioned), and
+  fails closed on an unparseable one. `validate_full` and `validate_delta` accept one IRI or
+  several. A write into a graph a catalogued holon owns is validated against its own and
+  referenced shapes plus the dataset shapes graph (`ingest.default_shapes_for`), so the
+  bundled identity, delegation and fluent shapes keep applying.
+- `portal.governing_portals` reads the fluent's declaration from the holon's graphs. Without
+  that a portal would not see a catalogued fluent and the check would pass it.
+- Event-log writers keep the `event` role; fluent history is addressed through `fluent` (D8).
+
+Limits, stated plainly:
+
+- **Writes still take the dataset lock.** A holon-scoped write lock is deferred: narrowing it
+  needs every writer of a shared graph audited first.
+- **Lifecycle, portal traversal and trigger fluent actions stay dataset-wide.** Lifecycle
+  changes cannot be applied to a catalogued holon.
+- A fluent's current value lives in the first active own scene graph. A value in a retired
+  graph is not detected by `ensure_scene_home`, and a holder-scope join needs both sides in
+  one graph.
+- Merged shapes union the constraints of a shape IRI described in more than one graph.
+- Not done: `POST /catalog/holon/{id}/split-fluents` (optional above),
+  `structural_freeze._protected_triples`, and holon-aware shape resolution in
+  `scheduler/proposer.py` and `scheduler/runner.py`.
+- Tested on rdflib and stubs (pyshacl for the gated cases), not a live Jena.
 
 ### Phase 5 — Holon-scoped queries, read gating, export (M to L)
 
@@ -408,7 +423,7 @@ is the precedent for a multi-step change with an undo.
 1. Phase 0 DataBook, then Phase 1.
 2. Phase 2.
 3. Phase 3 (done).
-4. Phase 4.
+4. Phase 4 (done).
 5. Phase 5.
 6. Phase 8, Phase 7 documentation, Phase 6 last.
 

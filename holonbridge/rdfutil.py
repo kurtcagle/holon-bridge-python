@@ -74,3 +74,19 @@ def in_graphs(graphs: "Sequence[str]", body: str, var: str = "g") -> str:
             raise ValueError(f"not a safe graph IRI: {iri!r}")
     values = " ".join(f"<{iri}>" for iri in graphs)
     return f"VALUES ?{var} {{ {values} }}\n  GRAPH ?{var} {{ {body} }}"
+
+
+def graph_clause(graphs: "Sequence[str]", body: str, var: str = "g") -> str:
+    """``body`` matched in ``graphs``: a plain ``GRAPH <g> { body }`` for one graph,
+    :func:`in_graphs` for several.
+
+    The one-graph form is what the dataset-wide queries have always used, so a
+    holon-aware query reads the same as the legacy one until a holon actually
+    has more than one graph for the role.
+    """
+    if len(graphs) == 1:
+        iri = graphs[0]
+        if any(ch in iri for ch in ' <>"{}|^`\\\n\r\t'):
+            raise ValueError(f"not a safe graph IRI: {iri!r}")
+        return f"GRAPH <{iri}> {{ {body} }}"
+    return in_graphs(graphs, body, var)

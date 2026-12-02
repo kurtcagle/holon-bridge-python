@@ -408,6 +408,15 @@ async def owner_of(client: FusekiClient, conn: Conn, graph: str) -> str | None:
     return (await snapshot(client, conn)).owner.get(graph)
 
 
+def merge_unique(*groups: Iterable[str]) -> tuple[str, ...]:
+    """The IRIs of ``groups`` concatenated, each kept at its first position."""
+    seen: dict[str, None] = {}
+    for group in groups:
+        for iri in group:
+            seen.setdefault(iri, None)
+    return tuple(seen)
+
+
 def pick_write_graph(
     entry: HolonGraphs, *, role: str | None = None, graph: str | None = None
 ) -> str:
