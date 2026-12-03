@@ -21,6 +21,10 @@ Properties worth stating:
   trigger evaluation. If the graphs touched are unknown (``None``) it fires.
 * **``touched`` narrows, never decides.** See ``touched.py``: unknown means
   "evaluate everything".
+* **Holons are visited too.** After the dataset's own triggers, each catalogued
+  holon that owns triggers (a ``reactor`` graph) and whose read scope reaches a
+  graph written is evaluated (``triggers.evaluate_all``); with the graphs unknown,
+  every such holon is. A dataset with no catalog is evaluated exactly as before.
 
 Paths that deliberately do *not* call it: the registries and their cache
 (named queries/rules/projections/triggers, pipelines), the audit log,
@@ -90,10 +94,13 @@ async def after_write(
     if only_system_graphs(conn, graphs):
         return
     # Imported here: triggers imports ingest, and ingest calls this hook.
-    from .triggers import TRIGGER_STATE, evaluate_triggers  # noqa: PLC0415
+    from .triggers import TRIGGER_STATE, evaluate_all  # noqa: PLC0415
 
     try:
-        await evaluate_triggers(client, conn, kind=TRIGGER_STATE, touched_predicates=touched)
+        await evaluate_all(
+            client, conn, kind=TRIGGER_STATE, touched_predicates=touched,
+            graphs=None if graphs is None else tuple(graphs),
+        )
     except Exception:  # noqa: BLE001 - a trigger failure must not break the write
         log.exception("StateTrigger evaluation failed after a write (%s); the write itself committed", source or "unknown source")
 

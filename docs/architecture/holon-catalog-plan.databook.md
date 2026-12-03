@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.10.0
+version: 0.11.0
 created: 2026-12-01
 updated: 2026-12-03
 author:
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phases-1-5-6a-6b-7-8-implemented
+status: phases-1-5-6a-6b-6c-7-8-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -434,12 +434,12 @@ Limits, stated plainly:
   dataset replacing `FROM`) and is skipped unless `HOLONBRIDGE_TEST_FUSEKI_URL` is set. The unit
   tests use an emulation of that behaviour.
 
-### Phase 6 — Per-holon registries (L, optional, last) — 6a and 6b implemented
+### Phase 6 — Per-holon registries (L, optional, last) — 6a, 6b and 6c implemented
 
 Named queries, rules, triggers, portals, pipelines. The catalog already allows
 declaring a `hasNamedQueryGraph`. Lookup becomes holon first, then dataset. Split into
 four PRs: **6a** named queries (done), **6b** rules (done), **6c** triggers and trigger
-sweeps (sweeps iterate catalog entries with a reactor graph), **6d** portals and pipelines.
+sweeps (done; sweeps iterate catalog entries with a reactor graph), **6d** portals and pipelines.
 
 **Roles.** There is no separate rule role: a holon's rules and triggers both live in its
 `reactor` graphs, told apart by type as the loaders already do. The dataset keeps them in
@@ -486,7 +486,44 @@ several holons' views.
   rule is reported in `errors` and the rest run.
 
 The shared checks (resolve the holon and gate the read; build the scoped dataset) are in
-`routes/holon_scope.py`, used by 6a and 6b and by 6c next.
+`routes/holon_scope.py`, used by 6a, 6b and 6c.
+
+**6c: triggers and sweeps.** The trigger routes (`list`, `get`, `evaluate`, `register`,
+`status`, `delete`, `reload`) and MCP tools take `holon`. A holon's triggers live in the same
+`reactor` graphs as its rules. The design decision is *who fires*:
+
+- **A holon's triggers fire only from graphs it owns.** An inherited trigger is listed, marked
+  `firesHere: false`, and fires for its owner. The firing ledger is keyed by (trigger node,
+  focus), so a trigger shared by two holons through a reference would otherwise be one ledger
+  entry fired for whichever holon evaluated first. Owner-only keeps it unambiguous.
+- **Resolution and scope.** The condition resolves through the holon's merged named-query
+  registry and the rule through its merged rule registry (own, referenced, dataset). The
+  condition, and a reviewed trigger's CONSTRUCT, run against the holon's scope; an
+  auto-executing trigger runs `execute_named_rule(scope=...)`. The candidate queue and the
+  ledger stay dataset-level.
+- **Writes stay inside.** A rule's target must be an active graph the holon owns: refused at
+  registration, status re-activation and manual evaluation (400 `target_outside_holon`), and at
+  firing it is a `failed` firing that runs nothing, not even the condition. Rule actions only:
+  agent and fluent actions are refused in a holon for now (400 `holon_action_unsupported`; a
+  hand-authored one is a `failed` firing).
+- **Definer's rights still apply.** `armedBy` is re-checked at firing as before, and for a
+  holon trigger the definer must also be able to read every graph in the holon's scope (a holon
+  made restricted after the trigger was armed stops it; no cached verdict outlives a change in
+  the scope graphs).
+- **Register** writes into the holon's first own reactor graph under `{holon}:trigger:{id}`
+  (409 `no_registry_graph` when it owns none); an id the holon already has is replaced where it
+  lives, including one hand-authored under another IRI. **Status** and **delete** act only on a
+  trigger in an own graph (409 `not_own_registry`).
+- **Sweeps and hooks.** `triggers.evaluate_all` runs the dataset's triggers as before and then
+  each catalogued holon that owns a reactor graph. The post-write hook narrows holons to those
+  whose read scope reaches a graph written (unknown graphs mean all of them); the fluent hook
+  and the scheduler's temporal sweep visit every holon with triggers. A holon's failure is
+  logged and does not stop the others, and a dataset with no catalog is evaluated exactly as
+  before. What a write touched is worked out once, not once per holon.
+
+Not changed: a holon's triggers still run as the bridge in a firing's own writes without
+re-entering the evaluator (`_evaluating`), so a chain advances one evaluation at a time as it
+does at dataset level.
 
 Not changed: an unscoped `run` is still definer's rights and not read-gated; read-query
 bodies are not gated at registration. Toolset reachability still keys on the query IRI, so a
@@ -567,7 +604,7 @@ and the child lists its parts.
 5. Phase 5 (done).
 6. Phase 8 (done).
 7. Phase 7 (done).
-8. Phase 6 last, if the first five phases see real use. 6a (named queries) is done; 6b and 6c follow the same shape.
+8. Phase 6 last, if the first five phases see real use. 6a (named queries), 6b (rules) and 6c (triggers) are done; 6d follows the same shape.
 
 Each PR carries its own tests and its `whats-new` entry, and leaves a
 catalog-less dataset unchanged.

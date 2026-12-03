@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.49
+version: 1.0.50
 created: 2026-09-27
 updated: 2026-12-03
 author:
@@ -45,6 +45,27 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-03 (triggers belong to a holon, and sweeps visit holons)
+
+- **The trigger routes and MCP tools take an optional `holon`** (`list_named_triggers`, `get_named_trigger`,
+  `evaluate_named_trigger`, `reload_named_triggers`, `register_named_trigger`, `set_named_trigger_status`,
+  `delete_named_trigger`). Without it nothing changes. With it the registry is the holon's merged view of its
+  own `reactor` graphs, those it references and the dataset's `named-triggers`; each entry says which graph it
+  came from and whether it fires for this holon (`firesHere`).
+- **A holon's triggers fire only from graphs it owns.** An inherited trigger fires for its owner, so the
+  firing ledger stays unambiguous. The condition and rule resolve through the holon's merged registries and run
+  over the holon's scope (Fuseki only); a rule must write into an active graph the holon owns (400
+  `target_outside_holon`; at firing, a failed firing that runs nothing). Only rule actions are supported in a
+  holon (400 `holon_action_unsupported`); agent and fluent actions stay dataset-level.
+- **Register, status and delete:** registration writes into the holon's first own reactor graph under
+  `{holon}:trigger:{id}` (409 `no_registry_graph` if it owns none) and replaces an id the holon already has;
+  status and delete act only on an own graph (409 `not_own_registry`). The firing definer must also still be
+  able to read the holon's whole scope.
+- **Sweeps and hooks visit holons.** After a write the dataset's triggers run as before, then each holon with a
+  reactor graph whose scope reaches the graphs written (all of them when unknown); the fluent hook and the
+  scheduler's temporal sweep visit every holon with triggers. A dataset with no catalog is unchanged.
+- **Next:** portals and pipelines (6d).
 
 ### 2026-12-03 (named rules can be found and run per holon)
 
@@ -1093,6 +1114,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-03-c a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Triggers belong to a holon, and sweeps visit holons" ;
+    dcterms:description "GET /named-triggers, GET /named-trigger/{id}, POST /named-trigger/{id}/evaluate, POST /named-trigger, POST /named-trigger/{id}/status, DELETE /named-trigger/{id}, POST /named-triggers/reload and the matching MCP tools take an optional holon. triggers.load_holon_named_triggers merges a holon's reactor graphs, those it references and the dataset's named-triggers (first definition wins, shadow warnings), and Trigger.registry records the source graph. evaluate_triggers(holon=...) loads only triggers in graphs the holon owns, so an inherited trigger fires for its owner and the ledger keyed by trigger node and focus stays unambiguous; the condition and rule resolve through the holon's merged named-query and rule registries and run against its scope (client.select and construct dataset parameters, execute_named_rule scope; Fuseki only); a rule must write into an active graph the holon owns, otherwise the firing fails (target_outside_holon) before the condition runs; agent and fluent actions are refused in a holon (holon_action_unsupported); the definer's re-check also requires read access to every graph in the scope. Register writes into the holon's first own reactor graph under {holon}:trigger:{id}, replacing an id the holon already has (even one authored under another IRI), 409 no_registry_graph when it owns none; status and delete act only on an own graph (409 not_own_registry); register, status and evaluate refuse a rule aimed outside the holon (400 target_outside_holon) and non-rule actions (400 holon_action_unsupported). triggers.holons_with_reactors and evaluate_all run the dataset's triggers as before and then each holon that owns a reactor graph; trigger_hook.after_write narrows holons to those whose scope reaches a written graph (all when unknown), fluent.py and the scheduler's trigger-sweep visit every holon with triggers, one holon's failure is logged and does not stop the others, and what a write touched is worked out once. A dataset with no catalog evaluates exactly as before. Known limits: agent and fluent actions, candidate approval targets and the ledger stay dataset-level, a holon whose triggers read the dataset's graphs through a reference to them cannot see unreferenced graphs, portals and pipelines are still dataset-wide, and nothing was run against a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-03-b a hb:ReleaseNote ;
     dcterms:date "2026-12-03"^^xsd:date ;
