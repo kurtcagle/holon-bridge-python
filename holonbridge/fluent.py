@@ -759,9 +759,9 @@ async def _evaluate_state_triggers(client: FusekiClient, conn: Conn, *, fluent: 
     transition. Never allowed to affect the transition itself -- see the
     module docstring's 2026-08-26 note."""
     try:
-        from .triggers import TRIGGER_STATE, evaluate_triggers  # noqa: PLC0415
+        from .triggers import TRIGGER_STATE, evaluate_all  # noqa: PLC0415
 
-        await evaluate_triggers(client, conn, kind=TRIGGER_STATE)
+        await evaluate_all(client, conn, kind=TRIGGER_STATE)
     except Exception:  # noqa: BLE001 - a trigger failure must not break the write
         log.exception(
             "StateTrigger evaluation failed after updating <%s> (transition already committed)",
