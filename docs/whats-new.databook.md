@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.51
+version: 1.0.52
 created: 2026-09-27
 updated: 2026-12-03
 author:
@@ -260,6 +260,21 @@ process:
   `shapes/catalog.ttl`, which targets `holon:CatalogEntry` so it never touches an ordinary
   `holon:Holon`. Design and phases: `docs/architecture/holon-catalog-plan.databook.md`.
   [PR #114](https://github.com/kurtcagle/holon-bridge-python/pull/114)
+
+### 2026-11-17 (focus: which avatar you read as, and where it is)
+
+- **`list_avatars`, `get_focus` and `set_focus` MCP tools, over `GET/POST /focus` and
+  `GET /focus/avatars`.** A focus is an avatar plus an optional time; the place is read from
+  the avatar's own focus fluents, not stored. What can take a focus is declared in the graph
+  (`holon:Avatar`, `holon:FocusProperty`, `holon:focusWithin`, `holon:defaultAvatar`). The
+  avatar is the explicit argument, else the caller's saved one, else the dataset's default,
+  and the bridge refuses rather than guess when there is none or when two defaults are
+  declared. The time is explicit, else saved, else now, read at each call. A saved focus is
+  per person and dataset (`FocusStore`, `HOLONBRIDGE_FOCUS_STATE_FILE`), is resolved before
+  it is saved, writes nothing to any graph and needs no write grant. An Inactive avatar is
+  allowed, a Tombstoned one refused, a succeeded one followed to its successor. Not done:
+  `get_holon` does not follow the focus yet. See
+  `docs/architecture/holon-focus.databook.md`.
 
 ### 2026-11-17 (an ingested DataBook leaves a receipt the graph can react to)
 
@@ -1205,6 +1220,12 @@ hb:release-2026-12-02-a a hb:ReleaseNote ;
     rdfs:label "A dataset can carry a holon catalog: per-holon graph sets with explicit inheritance" ;
     dcterms:description "New graph role catalog (urn:{dataset}:catalog) declares holon:CatalogEntry resources, each owning any number of graphs per role (shape, scene, event, fluent, named-query, reactor) via holon:hasShapeGraph and its siblings, plus ordered holon:references edges to graphs it does not own. Conn.holon_graph mints urn:holon:{slug}-{uuid}:g:{role}:{n}, with no dataset or bank segment; ordinals are never reused and ownership is never parsed from an IRI. holon_catalog.py loads the catalog through RegistryCache and offers resolve, owner_of, list_holons, create_entry (one SPARQL Update), add_graph, retire_graph, add_reference and remove_reference under the write lock; graphs are declared eagerly and materialised lazily. A dataset with no catalog resolves to an implicit root holon on the dataset-wide graphs, with fluent sharing the events graph. shapes/catalog.ttl is bundled into new datasets and targets holon:CatalogEntry, not holon:Holon. The catalog graph is writable only by administrators; an explicit grantsWrite or grantsReplace does not open it. Nothing else calls the catalog yet; routes, MCP tools, holon-level grants and the read path are later phases. Slug uniqueness and reference cycles are enforced in Python, not SHACL. Tested on stubs and rdflib, not a live Jena." ;
     rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/114> .
+
+hb:release-2026-11-17-f a hb:ReleaseNote ;
+    dcterms:date "2026-11-17"^^xsd:date ;
+    rdfs:label "Focus: list_avatars, get_focus and set_focus" ;
+    dcterms:description "A focus is an avatar (typed holon:Avatar) plus an optional time; the place is read from the avatar's focus fluents (properties typed holon:FocusProperty, nested by holon:focusWithin), from the scene graph for now and from the ledger, as holon.as_of_query reads it, for a past time. Avatar precedence is explicit, then saved, then the dataset's holon:defaultAvatar; none, or two different defaults, is refused. Saved per person and dataset in FocusStore, written through to a JSON file; setting a focus writes no graph and needs no write grant, and is resolved before it is saved. Inactive avatars allowed, Tombstoned refused, succeeded avatars followed. Tested against rdflib's SPARQL engine, not Jena. Vocabulary is in the holon: namespace and not ratified. get_holon does not follow the focus yet." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pulls> .
 
 hb:release-2026-11-17-e a hb:ReleaseNote ;
     dcterms:date "2026-11-17"^^xsd:date ;
