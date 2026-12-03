@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.53
+version: 1.0.54
 created: 2026-09-27
 updated: 2026-12-03
 author:
@@ -45,6 +45,24 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-03 (approving evidence never writes fluent state)
+
+- **`approve_candidate` diverts fluent state instead of merging it.** A candidate's Turtle is partitioned
+  (`holonbridge/evidence.py`): a `holon:currentValue` or `holon:currentAssertion` triple, a `hevt:forFluent`,
+  `hevt:supersedes` or `hevt:invalidatedAt` triple, and every triple of a `hevt:StateAssertion` (or of any subject
+  carrying `hevt:forFluent`) is held back; the rest merges exactly as before through the same ACL- and SHACL-gated
+  write. The held-back triples are kept on the candidate's own record as `hev:DivertedClaim` nodes, written in the
+  same update as the decision, and the response gains `divertedFluentTriples` and a capped `diverted` list. A
+  candidate that is all fluent state makes no write and is still decided. Declaring a fluent (`holon:fluentProperty`
+  and so on) is not diverted. Claims are capped at 200 per candidate; the total is always recorded.
+- **Settled design:** evidence is staged and, once approved, becomes working knowledge; commands are a separate
+  pathway and may update fluents; a trigger acting on accepted evidence is the one exception.
+  `docs/architecture/evidence-routing.databook.md` records it, a gap analysis and the remaining work.
+- **Not done, and so not a security boundary yet:** `/ingest`, `push_turtle` and the graph routes still write any
+  triple the caller holds a graph grant for; no envelope header declares evidence versus command; no general
+  evidence-submission route (candidates are staged by pipelines, triggers and agents only); trigger fluent actions
+  are dataset-wide only. Tested against the in-memory store, not a live Fuseki.
 
 ### 2026-12-03 (per-fluent write grants, scoped to a holon)
 
@@ -1165,6 +1183,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-03-f a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Approving evidence never writes fluent state" ;
+    dcterms:description "approve_candidate partitions the candidate's Turtle (holonbridge.evidence.partition): triples with predicate holon:currentValue, holon:currentAssertion, hevt:forFluent, hevt:supersedes or hevt:invalidatedAt, and every triple of a hevt:StateAssertion or of a subject carrying hevt:forFluent, are held back; the rest merges as before. Held-back triples are recorded on the candidate as hev:DivertedClaim nodes (hev:claimSubject, claimPredicate and claimObject as links for plain IRIs, or claimSubjectText, claimPredicateText and claimObjectText as N3 text), plus hev:divertedFluentTriples with the total, in the same update as the decision; at most 200 claims are recorded. The approval response gains divertedFluentTriples and diverted when anything was held back. A candidate that is entirely fluent state makes no write and is still decided; a candidate with none is merged unchanged. Settled design: evidence pathway (candidate until approved), separate command pathway, trigger exception. Not done: envelope header for evidence versus command, a general evidence-submission route, /ingest and push_turtle still write any triple a caller holds a graph grant for, trigger fluent actions are dataset-wide only, derived assertions do not yet cite their evidence. Tested against rdflib, not a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-03-e a hb:ReleaseNote ;
     dcterms:date "2026-12-03"^^xsd:date ;

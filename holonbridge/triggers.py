@@ -96,6 +96,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from . import evidence
 from . import holon_catalog as hc
 from .acl import Animus
 from .conn import Conn
@@ -917,8 +918,13 @@ async def _decide_candidate(
     status: str,
     animus: Animus | None,
     reason: str | None,
+    diverted: Sequence[Any] = (),
 ) -> None:
     """Close a Pending candidate and keep the decision on its record.
+
+    ``diverted`` is the fluent-state triples approval held back (see
+    :mod:`holonbridge.evidence`); they are recorded on the candidate in the same update
+    that records the decision, so a decision and its claims are both there or neither is.
 
     The candidate used to carry only its status, overwritten in place, so
     once it read "Approved" or "Rejected" nothing said who decided, when or
@@ -953,12 +959,14 @@ async def _decide_candidate(
         parts.append(f"hev:decidedByReal <{_decision_iri(real)}>")
     if reason:
         parts.append(f'hev:decisionReason "{escape_literal(reason)}"')
+    claims = evidence.claims_sparql(candidate.iri, tuple(diverted))
     await client.update(
         conn,
         f"""PREFIX hev: <{HEV_NAMESPACE}>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 DELETE {{ GRAPH <{registry}> {{ <{candidate.iri}> hev:candidateStatusValue "Pending" }} }}
-INSERT {{ GRAPH <{registry}> {{ <{candidate.iri}> {" ; ".join(parts)} }} }}
+INSERT {{ GRAPH <{registry}> {{ <{candidate.iri}> {" ; ".join(parts)} .
+{claims} }} }}
 WHERE  {{ GRAPH <{registry}> {{ <{candidate.iri}> hev:candidateStatusValue "Pending" }} }}""",
     )
     fresh = await get_candidate(client, conn, candidate.iri)
@@ -1024,9 +1032,14 @@ async def approve_candidate(
         raise CandidateError(f"candidate is already {candidate.status}")
     _check_decision_inputs(animus, reason)  # before the merge, so a bad input writes nothing
 
-    if candidate.turtle.strip():
+    # Evidence is not a command: fluent state (a current value, a pointer to the current
+    # assertion, a ledger entry) is written only by the fluent path. Approval merges the
+    # rest and holds that back as claims on the candidate's own record.
+    split = evidence.partition(candidate.turtle)
+
+    if split.kept.strip():
         result = await write_turtle_to_graph(
-            turtle=candidate.turtle,
+            turtle=split.kept,
             graph_iri=candidate.target_graph,
             mode="merge",
             shapes_graph=shapes_graph,
@@ -1048,8 +1061,20 @@ async def approve_candidate(
         }
 
     await _decide_candidate(
-        client, conn, candidate=candidate, status="Approved", animus=animus, reason=reason
+        client,
+        conn,
+        candidate=candidate,
+        status="Approved",
+        animus=animus,
+        reason=reason,
+        diverted=split.diverted,
     )
+    if split.diverted:
+        result = {
+            **result,
+            "divertedFluentTriples": len(split.diverted),
+            "diverted": [evidence.describe(t) for t in split.diverted[: evidence.MAX_RECORDED_CLAIMS]],
+        }
     return result
 
 
