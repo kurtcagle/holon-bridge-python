@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.48
+version: 1.0.49
 created: 2026-09-27
 updated: 2026-12-03
 author:
@@ -45,6 +45,22 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-03 (named rules can be found and run per holon)
+
+- **The rule routes and MCP tools take an optional `holon`** (`list_named_rules`, `get_named_rule`,
+  `run_named_rule`, `run_all_named_rules`, `reload_named_rules`). Without it nothing changes. With it the
+  registry is the holon's: the rules in the `reactor` graphs it owns, then those it references, then the
+  dataset's `named-rules`. A holon's rules and triggers share its reactor graphs. First definition of an id
+  wins and shadowed ones are reported as warnings.
+- **A holon run reads through the holon's graphs and writes only into its own:** the rule's CONSTRUCT runs
+  against the holon's scope (Fuseki only), and a target that is not an active graph the holon owns, whether
+  the rule's own or a `target_graph` override, is refused with 400 `target_outside_holon`. In `run-all` such a
+  rule is reported in `errors` and the others run. A dataset rule seen through a holon therefore cannot be run
+  from it.
+- **Read gate:** as for named queries, a registry read that reaches a restricted holon's graph is a 403 unless
+  the caller may read it.
+- **Next:** triggers and trigger sweeps (6c), then portals and pipelines (6d).
 
 ### 2026-12-03 (named queries can be registered, found and run per holon)
 
@@ -1077,6 +1093,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-03-b a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Named rules can be found and run per holon" ;
+    dcterms:description "GET /named-rules, GET /named-rule/{id}, POST /named-rule/{id}/run, POST /named-rules/run, POST /named-rules/reload and the matching MCP tools take an optional holon. holon_registry.registry_view(role='reactor', dataset_graph=named-rules) gives the sources (own reactor graphs, referenced reactor graphs, the dataset rule graph); named_rules.load_holon_named_rules merges them with first-definition-wins, shadow warnings and the declared order, and NamedRule.registry records the source graph. A holon run reads through the holon's scope (execute_named_rule takes scope, the dataset parameters for its CONSTRUCT; Fuseki only) and writes only into an active graph the holon owns: 400 target_outside_holon, also for a dry run and a target_graph override; run-all reports such rules in errors and runs the rest. The read gate runs on every request over every source graph. The shared route checks moved to routes/holon_scope.py (holon_view, scope_dataset), now used by named queries as well. Without a holon every route behaves as before. Known limits: rules have no register or delete route so there is no per-holon write side; triggers (which name rules and condition queries by id) and sweeps, portals and pipelines are still dataset-wide; an unscoped run is unchanged. Tested on rdflib with a scoped-dataset stand-in, not a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-03-a a hb:ReleaseNote ;
     dcterms:date "2026-12-03"^^xsd:date ;

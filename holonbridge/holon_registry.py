@@ -72,17 +72,27 @@ class RegistryView:
 
 
 async def registry_view(
-    client: FusekiClient, conn: Conn, holon: str, role: str
+    client: FusekiClient,
+    conn: Conn,
+    holon: str,
+    role: str,
+    *,
+    dataset_graph: str | None = None,
 ) -> RegistryView | None:
     """The registry sources for ``holon`` (IRI or slug) and ``role``, or ``None``
-    when no catalogued holon has that name (the caller answers 404)."""
+    when no catalogued holon has that name (the caller answers 404).
+
+    ``dataset_graph`` is the dataset-level registry that comes last. It defaults to
+    the one the role maps to for the implicit root; rules pass ``named-rules``,
+    since a holon's rules and triggers share the ``reactor`` role but the dataset
+    keeps them in two graphs."""
     entry = await hc.resolve(client, conn, holon)
     if entry is None:
         return None
     sources: list[RegistrySource] = []
     for scoped in entry.read_scope(role):
         sources.append(RegistrySource(scoped.iri, OWN if scoped.source == "own" else REFERENCED))
-    dataset_graph = conn.graph(hc.LEGACY_ROLE[role])
+    dataset_graph = dataset_graph or conn.graph(hc.LEGACY_ROLE[role])
     if all(s.graph != dataset_graph for s in sources):
         sources.append(RegistrySource(dataset_graph, DATASET))
     return RegistryView(holon=entry, role=role, sources=tuple(sources))

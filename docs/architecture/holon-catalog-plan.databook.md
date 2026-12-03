@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.9.0
+version: 0.10.0
 created: 2026-12-01
 updated: 2026-12-03
 author:
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phases-1-5-6a-7-8-implemented
+status: phases-1-5-6a-6b-7-8-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -434,12 +434,17 @@ Limits, stated plainly:
   dataset replacing `FROM`) and is skipped unless `HOLONBRIDGE_TEST_FUSEKI_URL` is set. The unit
   tests use an emulation of that behaviour.
 
-### Phase 6 — Per-holon registries (L, optional, last) — 6a implemented
+### Phase 6 — Per-holon registries (L, optional, last) — 6a and 6b implemented
 
 Named queries, rules, triggers, portals, pipelines. The catalog already allows
 declaring a `hasNamedQueryGraph`. Lookup becomes holon first, then dataset. Split into
-three PRs: **6a** named queries (done), **6b** rules, triggers and trigger sweeps (trigger
-sweeps iterate catalog entries with a reactor graph), **6c** portals and pipelines.
+four PRs: **6a** named queries (done), **6b** rules (done), **6c** triggers and trigger
+sweeps (sweeps iterate catalog entries with a reactor graph), **6d** portals and pipelines.
+
+**Roles.** There is no separate rule role: a holon's rules and triggers both live in its
+`reactor` graphs, told apart by type as the loaders already do. The dataset keeps them in
+two graphs, so `registry_view` takes the dataset graph to fall back to (`named-rules` for
+rules, `named-triggers` for triggers).
 
 **The shape every registry follows (`holon_registry.py`).** A holon's registry for a role is
 the union of graphs, highest precedence first: its own active graphs for the role (declared
@@ -465,6 +470,23 @@ several holons' views.
 - *Delete:* only from a graph the holon owns (409 `not_own_registry` otherwise), so a holon
   cannot remove an inherited or dataset definition from under its owner. Deleting a
   shadowing definition uncovers the inherited one.
+
+**6b: rules.** The rule routes (`list`, `get`, `run`, `run-all`, `reload`) and MCP tools take
+`holon`; rules have no register or delete route, so there is no write side. A holon run:
+
+- finds the rule in the merged registry (own `reactor` graphs, referenced, then the dataset's
+  `named-rules`; first definition wins, shadowed ones reported; declared `order` kept);
+- reads through the holon's scope: `execute_named_rule` takes a `scope` (the dataset
+  parameters) that the CONSTRUCT runs against, so a rule cannot derive from graphs outside
+  the holon;
+- **writes only into an active graph the holon owns** (400 `target_outside_holon`, checked
+  for a dry run too and for a `target_graph` override). A rule found through a holon is that
+  holon's to run; one aimed at the dataset's graphs or another holon's is refused, which
+  also means a dataset rule seen through a holon cannot be run from it. In `run-all` such a
+  rule is reported in `errors` and the rest run.
+
+The shared checks (resolve the holon and gate the read; build the scoped dataset) are in
+`routes/holon_scope.py`, used by 6a and 6b and by 6c next.
 
 Not changed: an unscoped `run` is still definer's rights and not read-gated; read-query
 bodies are not gated at registration. Toolset reachability still keys on the query IRI, so a

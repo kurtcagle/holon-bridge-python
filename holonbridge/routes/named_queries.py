@@ -100,10 +100,11 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from ..acl import check_replace, check_write, extract_graph_refs, holon_read_gate
+from ..acl import check_replace, check_write, extract_graph_refs
 from ..deps import AnimusDep, ClientDep, ConnDep, PersonasDep, RegistryDep
 from ..fuseki import FusekiError
 from ..holon_registry import RegistryView, registry_view
+from .holon_scope import holon_view, scope_dataset
 from ..trigger_hook import after_write_update
 from ..named_queries import (
     apply_query_params,
@@ -195,32 +196,8 @@ async def _reachable_ids(result, conn, client, persona: str | None) -> set[str]:
     return {id_by_iri[iri] for iri in reachable_iris}
 
 
-async def _holon_view(
-    holon: str, conn, client, animus, *, role: str = "named-query"
-) -> RegistryView:
-    """The registry sources for ``holon``, after the read gate: 404 for a name no
-    catalogued holon has, 403 when a source graph belongs to a restricted holon
-    the caller may not read. The gate runs on every request, not once per cached
-    load -- it must never be a minute stale."""
-    try:
-        view = await registry_view(client, conn, holon, role)
-    except FusekiError as exc:
-        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
-    if view is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            detail={"error": "unknown_holon", "message": f"no catalogued holon {holon!r}"},
-        )
-
-    async def query_fn(q: str) -> dict:
-        return await client.select(conn, q)
-
-    denied = await holon_read_gate(
-        query_fn, conn.holons_graph, person=animus.person, graphs=view.graphs
-    )
-    if denied is not None:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=denied.reason)
-    return view
+async def _holon_view(holon: str, conn, client, animus) -> RegistryView:
+    return await holon_view(holon, conn, client, animus, role="named-query")
 
 
 async def _registry(
@@ -355,44 +332,6 @@ async def named_query_schema(
     }
 
 
-async def _run_dataset(
-    view: RegistryView, graph: str | None, target: str | None, conn, client, animus
-) -> dict[str, object]:
-    """The dataset a holon-scoped read runs against: the holon's own graphs and the
-    ones it references, as SPARQL Protocol parameters, so the query cannot see
-    anything else. An explicit ``graph`` must lie inside that scope (400
-    otherwise); the query's own ``targetGraph`` is used as the default graph only
-    when it does, and the whole scope is the default otherwise. A store that
-    cannot take dataset parameters is refused rather than run dataset-wide, and a
-    caller who may not read a restricted graph in the scope gets 403."""
-    if getattr(conn, "store_kind", "fuseki") != "fuseki":
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail={
-                "error": "holon_scope_unsupported",
-                "message": "holon-scoped queries need Fuseki's dataset parameters; this store cannot take them",
-            },
-        )
-    scope = view.holon.scope_graphs()
-    if graph is not None and graph not in scope:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail={
-                "error": "graph_outside_holon",
-                "message": f"{graph} is not one of {view.holon.holon}'s graphs or references",
-            },
-        )
-
-    async def query_fn(q: str) -> dict:
-        return await client.select(conn, q)
-
-    denied = await holon_read_gate(query_fn, conn.holons_graph, person=animus.person, graphs=scope)
-    if denied is not None:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=denied.reason)
-    chosen = graph or (target if target in scope else None)
-    return {"default_graphs": (chosen,) if chosen else scope, "named_graphs": scope}
-
-
 @router.post("/named-query/{query_id}/run")
 async def run_named_query(
     query_id: str,
@@ -453,7 +392,7 @@ async def run_named_query(
 
     dataset: dict[str, object] = {}
     if view is not None and kind != "update":
-        dataset = await _run_dataset(view, body.graph, query.target_graph, conn, client, animus)
+        dataset = await scope_dataset(view, body.graph, query.target_graph, conn, client, animus)
         graph = None
         envelope["scope"] = list(dataset["named_graphs"])  # type: ignore[arg-type]
 

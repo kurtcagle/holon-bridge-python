@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from rdflib import RDF, Literal, URIRef
+from rdflib import RDF, Dataset, Literal, URIRef
 
 from holonbridge import holon_catalog as hc
 from holonbridge import holon_registry as hr
@@ -54,11 +54,20 @@ def _fresh_cache():
 
 
 class Store(ScopedStore):
-    """``ScopedStore`` that also accepts the dataset parameters on CONSTRUCT."""
+    """``ScopedStore`` whose CONSTRUCT is scoped by dataset parameters too."""
 
     async def construct(self, conn, query, *, default_graph=None, timeout=None, default_graphs=None, named_graphs=None):
+        if default_graphs is None and named_graphs is None:
+            return await super().construct(conn, query, default_graph=default_graph)
         self.scopes.append({"default": list(default_graphs or []), "named": list(named_graphs or []), "construct": True})
-        return await super().construct(conn, query, default_graph=default_graph)
+        view = Dataset(default_union=False)
+        for iri in named_graphs or ():
+            for triple in self.ds.graph(URIRef(iri)):
+                view.graph(URIRef(iri)).add(triple)
+        for iri in default_graphs or ():
+            for triple in self.ds.graph(URIRef(iri)):
+                view.default_context.add(triple)
+        return view.query(query).graph.serialize(format="turtle")
 
 
 def _register(store, graph: str, query_id: str, sparql: str = SELECT_THINGS, *, label: str | None = None, iri: str | None = None) -> str:
