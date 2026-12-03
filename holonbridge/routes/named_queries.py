@@ -77,6 +77,20 @@ someone else's graph, and any Toolset member could then run it. Deletion
 is gated by ``check_replace`` instead, matching ``drop_pipeline``/
 ``DELETE /graph``: removing already-registered content is destructive,
 not an append.
+
+CHANGED 2026-12-03 (holon catalog, Phase 6a): every route here takes an
+optional ``holon`` (IRI or slug of a catalogued holon). Without it nothing
+changes. With it the registry is the holon's: its own ``named-query`` graphs
+first, then those it references, then the dataset graph (see
+``holon_registry``); an id found twice resolves to the first and the shadowed
+one is reported as a warning. Reading a registry reaches its graphs, so a
+caller who may not read a restricted holon (or one it references) gets 403.
+``run`` additionally scopes a read to the holon's graphs through the SPARQL
+Protocol dataset parameters (Fuseki only); an update names its graphs itself,
+as registration checked. ``register`` writes into the holon's first own
+``named-query`` graph (409 ``no_registry_graph`` when it has none: add one
+with ``add_holon_graph``) and ``delete`` removes only from a graph the holon
+owns, never from an inherited or dataset one (409 ``not_own_registry``).
 """
 
 from __future__ import annotations
@@ -86,11 +100,16 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from ..acl import check_replace, check_write, extract_graph_refs
+from ..acl import check_replace, check_write, extract_graph_refs, holon_read_gate
 from ..deps import AnimusDep, ClientDep, ConnDep, PersonasDep, RegistryDep
 from ..fuseki import FusekiError
+from ..holon_registry import RegistryView, registry_view
 from ..trigger_hook import after_write_update
-from ..named_queries import apply_query_params, load_named_queries
+from ..named_queries import (
+    apply_query_params,
+    load_holon_named_queries,
+    load_named_queries,
+)
 from ..params import ParameterError, shacl_shape_for_query
 from ..sparql_kind import classify, form
 from ..toolset import bind_persona_param, resolve_reachable
@@ -116,6 +135,10 @@ class RunRequest(BaseModel):
         default=False, description="return the bound SPARQL without executing it"
     )
     graph: str | None = None
+    holon: str | None = Field(
+        default=None,
+        description="IRI or slug of a catalogued holon: read its registry, and run reads against its graphs",
+    )
 
 
 class ParameterSpec(BaseModel):
@@ -133,6 +156,10 @@ class RegisterNamedQueryRequest(BaseModel):
     description: str | None = None
     target_graph: str | None = None
     params: list[ParameterSpec] = Field(default_factory=list)
+    holon: str | None = Field(
+        default=None,
+        description="IRI or slug of a catalogued holon: register into its own named-query graph",
+    )
 
 
 def _not_found(query_id: str, available_ids: list[str]) -> HTTPException:
@@ -168,6 +195,55 @@ async def _reachable_ids(result, conn, client, persona: str | None) -> set[str]:
     return {id_by_iri[iri] for iri in reachable_iris}
 
 
+async def _holon_view(
+    holon: str, conn, client, animus, *, role: str = "named-query"
+) -> RegistryView:
+    """The registry sources for ``holon``, after the read gate: 404 for a name no
+    catalogued holon has, 403 when a source graph belongs to a restricted holon
+    the caller may not read. The gate runs on every request, not once per cached
+    load -- it must never be a minute stale."""
+    try:
+        view = await registry_view(client, conn, holon, role)
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    if view is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail={"error": "unknown_holon", "message": f"no catalogued holon {holon!r}"},
+        )
+
+    async def query_fn(q: str) -> dict:
+        return await client.select(conn, q)
+
+    denied = await holon_read_gate(
+        query_fn, conn.holons_graph, person=animus.person, graphs=view.graphs
+    )
+    if denied is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=denied.reason)
+    return view
+
+
+async def _registry(
+    conn, client, animus, cache, holon: str | None, *, refresh: bool = False
+):
+    """``(LoadResult, RegistryView | None)``: the dataset registry when no holon is
+    named (exactly as before), otherwise the holon's merged registry."""
+    if not holon:
+        result = await cache.get(
+            client, conn, kind=KIND, loader=load_named_queries, refresh=refresh
+        )
+        return result, None
+    view = await _holon_view(holon, conn, client, animus)
+
+    async def loader(c, cn):
+        return await load_holon_named_queries(c, cn, view.graphs)
+
+    result = await cache.get(
+        client, conn, kind=view.cache_kind(KIND), loader=loader, refresh=refresh
+    )
+    return result, view
+
+
 @router.get("/named-queries")
 async def list_named_queries(
     conn: ConnDep,
@@ -178,10 +254,9 @@ async def list_named_queries(
     vocabulary: str | None = Query(default=None, pattern="^(hb|hquery)$"),
     filter: str | None = Query(default=None, description="substring match on id or label"),
     refresh: bool = Query(default=False),
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
-    result = await cache.get(
-        client, conn, kind=KIND, loader=load_named_queries, refresh=refresh
-    )
+    result, view = await _registry(conn, client, animus, cache, holon, refresh=refresh)
 
     persona, _source = personas.get(person_id=animus.person, dataset=conn.dataset)
     reachable_ids = await _reachable_ids(result, conn, client, persona)
@@ -195,22 +270,31 @@ async def list_named_queries(
             q for q in queries if needle in q.id.lower() or needle in q.label.lower()
         ]
 
-    return {
+    envelope: dict = {
         "dataset": conn.dataset,
         "graph": conn.graph("named-queries"),
         "count": len(queries),
         "queries": [q.summary() for q in queries],
         "warnings": result.warnings,
     }
+    if view is not None:
+        envelope["holon"] = view.holon.holon
+        envelope["registries"] = [{"graph": s.graph, "origin": s.origin} for s in view.sources]
+        for entry, query in zip(envelope["queries"], queries):
+            entry["registry"] = query.registry
+    return envelope
 
 
-async def _load_and_authorise(query_id: str, conn, client, animus, personas, cache):
+async def _load_and_authorise(
+    query_id: str, conn, client, animus, personas, cache, holon: str | None = None
+):
     """Load the registry, resolve this caller's reachable set, and return
     the query if both known and reachable — otherwise raise the shared
     404. Centralised so get/run/schema can't drift on what "reachable"
-    means.
+    means. With ``holon`` the registry is that holon's merged one; the view comes
+    back with the query so ``run`` can scope to it.
     """
-    result = await cache.get(client, conn, kind=KIND, loader=load_named_queries)
+    result, view = await _registry(conn, client, animus, cache, holon)
     query = result.by_id(query_id)
     available_ids = [q.id for q in result.queries]
     if query is None:
@@ -222,7 +306,7 @@ async def _load_and_authorise(query_id: str, conn, client, animus, personas, cac
     if query.id not in reachable_ids:
         raise _not_found(query_id, sorted(reachable_ids))
 
-    return query, persona
+    return query, persona, view
 
 
 @router.get("/named-query/{query_id}")
@@ -233,11 +317,12 @@ async def get_named_query(
     animus: AnimusDep,
     personas: PersonasDep,
     cache: RegistryDep,
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
-    query, _persona = await _load_and_authorise(
-        query_id, conn, client, animus, personas, cache
+    query, _persona, _view = await _load_and_authorise(
+        query_id, conn, client, animus, personas, cache, holon
     )
-    return query.detail()
+    return {**query.detail(), "registry": query.registry} if holon else query.detail()
 
 
 @router.get("/named-query/{query_id}/schema")
@@ -248,6 +333,7 @@ async def named_query_schema(
     animus: AnimusDep,
     personas: PersonasDep,
     cache: RegistryDep,
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
     """SHACL parameter shape for a named query.
 
@@ -258,8 +344,8 @@ async def named_query_schema(
     registry's own ``Parameter`` declarations on every call, not stored —
     so it can never drift from what ``run`` actually binds against.
     """
-    query, _persona = await _load_and_authorise(
-        query_id, conn, client, animus, personas, cache
+    query, _persona, _view = await _load_and_authorise(
+        query_id, conn, client, animus, personas, cache, holon
     )
     return {
         "id": query.id,
@@ -267,6 +353,44 @@ async def named_query_schema(
         "parameters": query.summary()["parameters"],
         "shapesTurtle": shacl_shape_for_query(query.id, query.iri, query.params),
     }
+
+
+async def _run_dataset(
+    view: RegistryView, graph: str | None, target: str | None, conn, client, animus
+) -> dict[str, object]:
+    """The dataset a holon-scoped read runs against: the holon's own graphs and the
+    ones it references, as SPARQL Protocol parameters, so the query cannot see
+    anything else. An explicit ``graph`` must lie inside that scope (400
+    otherwise); the query's own ``targetGraph`` is used as the default graph only
+    when it does, and the whole scope is the default otherwise. A store that
+    cannot take dataset parameters is refused rather than run dataset-wide, and a
+    caller who may not read a restricted graph in the scope gets 403."""
+    if getattr(conn, "store_kind", "fuseki") != "fuseki":
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "holon_scope_unsupported",
+                "message": "holon-scoped queries need Fuseki's dataset parameters; this store cannot take them",
+            },
+        )
+    scope = view.holon.scope_graphs()
+    if graph is not None and graph not in scope:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "graph_outside_holon",
+                "message": f"{graph} is not one of {view.holon.holon}'s graphs or references",
+            },
+        )
+
+    async def query_fn(q: str) -> dict:
+        return await client.select(conn, q)
+
+    denied = await holon_read_gate(query_fn, conn.holons_graph, person=animus.person, graphs=scope)
+    if denied is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=denied.reason)
+    chosen = graph or (target if target in scope else None)
+    return {"default_graphs": (chosen,) if chosen else scope, "named_graphs": scope}
 
 
 @router.post("/named-query/{query_id}/run")
@@ -279,8 +403,8 @@ async def run_named_query(
     personas: PersonasDep,
     cache: RegistryDep,
 ) -> dict:
-    query, persona = await _load_and_authorise(
-        query_id, conn, client, animus, personas, cache
+    query, persona, view = await _load_and_authorise(
+        query_id, conn, client, animus, personas, cache, body.holon
     )
 
     persona_iri = conn.persona_graph(persona) if persona else None
@@ -318,11 +442,20 @@ async def run_named_query(
         "sparql": bound.sparql,
     }
 
+    if view is not None:
+        envelope["holon"] = view.holon.holon
+
     if body.dry_run:
         return {**envelope, "executed": False}
 
     graph = body.graph or query.target_graph
     kind = classify(bound.sparql)
+
+    dataset: dict[str, object] = {}
+    if view is not None and kind != "update":
+        dataset = await _run_dataset(view, body.graph, query.target_graph, conn, client, animus)
+        graph = None
+        envelope["scope"] = list(dataset["named_graphs"])  # type: ignore[arg-type]
 
     try:
         if kind == "update":
@@ -333,10 +466,12 @@ async def run_named_query(
             return {**envelope, "executed": True, "ok": True}
 
         if form(bound.sparql) in {"CONSTRUCT", "DESCRIBE"}:
-            turtle = await client.construct(conn, bound.sparql, default_graph=graph)
+            turtle = await client.construct(
+                conn, bound.sparql, default_graph=graph, **dataset
+            )
             return {**envelope, "executed": True, "turtle": turtle}
 
-        results = await client.select(conn, bound.sparql, default_graph=graph)
+        results = await client.select(conn, bound.sparql, default_graph=graph, **dataset)
         return {**envelope, "executed": True, "results": results}
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
@@ -344,13 +479,30 @@ async def run_named_query(
 
 @router.post("/named-queries/reload")
 async def reload_named_queries(
-    conn: ConnDep, client: ClientDep, cache: RegistryDep
+    conn: ConnDep,
+    client: ClientDep,
+    cache: RegistryDep,
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
     """Registry cache maintenance, not tool access — deliberately left
     ungated by identity/Toolset, same as before this change. Reloading
     doesn't reveal or run anything; it just discards a cached copy.
     """
     cache.invalidate(conn, KIND)
+    if holon:
+        # Dropping the kind dropped every holon's merged view with it. Nothing is
+        # reloaded or counted here: a count would be a read of the holon's
+        # registry, and this route is not gated on who is asking.
+        try:
+            entry = await registry_view(client, conn, holon, "named-query")
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+        if entry is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail={"error": "unknown_holon", "message": f"no catalogued holon {holon!r}"},
+            )
+        return {"ok": True, "dataset": conn.dataset, "holon": entry.holon.holon}
     result = await cache.get(
         client, conn, kind=KIND, loader=load_named_queries, refresh=True
     )
@@ -402,13 +554,15 @@ async def _authorize_update_body_refs(
             )
 
 
-def _render_registration_turtle(body: RegisterNamedQueryRequest, registered_at: str) -> str:
+def _render_registration_turtle(
+    body: RegisterNamedQueryRequest, registered_at: str, node_iri: str | None = None
+) -> str:
     """Turtle for one hb:NamedQuery resource plus its hb:parameter blank
     nodes. Property local names match holonbridge/named_queries.py's
     _QUERY_FIELDS/_PARAM_FIELDS precedence-first aliases exactly, so the
     loader reads back exactly what this writes.
     """
-    node = f"<{_query_node(body.id)}>"
+    node = f"<{node_iri or _query_node(body.id)}>"
 
     lines = [
         f"{node} a <{HB}NamedQuery> ;",
@@ -467,9 +621,36 @@ async def register_named_query(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="unresolved identity")
 
     registry = conn.graph("named-queries")
+    node_iri = _query_node(body.id)
+    replaces: list[str] = []
+    view: RegistryView | None = None
 
     async def query_fn(q: str) -> dict:
         return await client.select(conn, q)
+
+    if body.holon:
+        view = await _holon_view(body.holon, conn, client, animus)
+        if not view.own_graphs:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail={
+                    "error": "no_registry_graph",
+                    "message": (
+                        f"{view.holon.holon} owns no named-query graph; add one with "
+                        "add_holon_graph (role 'named-query') first"
+                    ),
+                },
+            )
+        # An id this holon already registers is overwritten where it is; a new one
+        # goes into the first own graph. Inherited and dataset definitions are not
+        # touched: the holon's own definition shadows them.
+        registry = view.own_graphs[0]
+        node_iri = f"{view.holon.holon}:query:{body.id}"
+        existing = (await _registry(conn, client, animus, cache, body.holon))[0].by_id(body.id)
+        if existing is not None and existing.registry in view.own_graphs:
+            registry = existing.registry  # type: ignore[assignment]
+            if existing.iri != node_iri:
+                replaces.append(existing.iri)
 
     decision = await check_write(
         query_fn, conn.holons_graph, person=animus.person, target=registry
@@ -483,13 +664,15 @@ async def register_named_query(
         await _authorize_update_body_refs(body.sparql, conn, client, animus)
 
     registered_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    insert_body = _render_registration_turtle(body, registered_at)
-    node = f"<{_query_node(body.id)}>"
+    insert_body = _render_registration_turtle(body, registered_at, node_iri)
+    removed = "".join(
+        f"DELETE WHERE {{ GRAPH <{registry}> {{ <{iri}> hb:parameter ?param . ?param ?pp ?oo }} }} ;\n"
+        f"DELETE WHERE {{ GRAPH <{registry}> {{ <{iri}> ?p ?o }} }} ;\n"
+        for iri in [node_iri, *replaces]
+    )
 
     update = f"""PREFIX hb: <{HB}>
-DELETE WHERE {{ GRAPH <{registry}> {{ {node} ?p ?o }} }} ;
-DELETE WHERE {{ GRAPH <{registry}> {{ {node} hb:parameter ?param . ?param ?pp ?oo }} }} ;
-INSERT DATA {{ GRAPH <{registry}> {{
+{removed}INSERT DATA {{ GRAPH <{registry}> {{
 {insert_body}
 }} }}"""
 
@@ -502,9 +685,10 @@ INSERT DATA {{ GRAPH <{registry}> {{
     return {
         "ok": True,
         "id": body.id,
-        "iri": _query_node(body.id),
+        "iri": node_iri,
         "graph": registry,
         "kind": classify(body.sparql),
+        **({"holon": view.holon.holon} if view is not None else {}),
     }
 
 
@@ -515,6 +699,7 @@ async def delete_named_query(
     client: ClientDep,
     animus: AnimusDep,
     cache: RegistryDep,
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
     """Remove a registered named query. check_replace on the registry
     graph -- removing already-registered content is destructive, wholesale
@@ -529,21 +714,41 @@ async def delete_named_query(
     async def query_fn(q: str) -> dict:
         return await client.select(conn, q)
 
-    decision = await check_replace(
-        query_fn, conn.holons_graph, person=animus.person, target=registry
-    )
-    if not decision.allowed:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, detail=f"{decision.reason} (graph: {registry})"
+    async def _check() -> None:
+        decision = await check_replace(
+            query_fn, conn.holons_graph, person=animus.person, target=registry
         )
+        if not decision.allowed:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, detail=f"{decision.reason} (graph: {registry})"
+            )
 
-    result = await cache.get(client, conn, kind=KIND, loader=load_named_queries)
+    if not holon:
+        # Permission before existence, as it always was on the dataset registry.
+        await _check()
+    result, view = await _registry(conn, client, animus, cache, holon)
     query = result.by_id(query_id)
     if query is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             detail={"error": "unknown_named_query", "id": query_id},
         )
+    if view is not None:
+        # Only a graph the holon owns: an inherited or dataset definition is
+        # removed at its source, where its own owner's ACL applies.
+        if query.registry not in view.own_graphs:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail={
+                    "error": "not_own_registry",
+                    "message": (
+                        f"{query_id!r} comes from <{query.registry}>, which "
+                        f"{view.holon.holon} does not own; delete it there"
+                    ),
+                },
+            )
+        registry = query.registry  # type: ignore[assignment]
+        await _check()
 
     node = f"<{query.iri}>"
     update = f"""PREFIX hb: <{HB}>
@@ -556,4 +761,9 @@ DELETE WHERE {{ GRAPH <{registry}> {{ {node} hb:parameter ?param . ?param ?pp ?o
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
 
     cache.invalidate(conn, KIND)
-    return {"ok": True, "id": query_id, "graph": registry}
+    return {
+        "ok": True,
+        "id": query_id,
+        "graph": registry,
+        **({"holon": view.holon.holon} if view is not None else {}),
+    }

@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.8.0
+version: 0.9.0
 created: 2026-12-01
-updated: 2026-12-02
+updated: 2026-12-03
 author:
   - name: Kurt Cagle
     role: orchestrator
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phases-1-5-7-8-implemented
+status: phases-1-5-6a-7-8-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -434,13 +434,41 @@ Limits, stated plainly:
   dataset replacing `FROM`) and is skipped unless `HOLONBRIDGE_TEST_FUSEKI_URL` is set. The unit
   tests use an emulation of that behaviour.
 
-### Phase 6 — Per-holon registries (L, optional, last)
+### Phase 6 — Per-holon registries (L, optional, last) — 6a implemented
 
 Named queries, rules, triggers, portals, pipelines. The catalog already allows
-declaring a `hasNamedQueryGraph`. Lookup becomes holon first, then dataset
-(`named_queries.py`, `named_rules.py`, `trigger_registry.py`, `triggers.py`,
-`portal.py`, `toolset.py`). Trigger sweeps iterate catalog entries with a
-reactor graph. Decide after Phases 1 to 5 have seen real use.
+declaring a `hasNamedQueryGraph`. Lookup becomes holon first, then dataset. Split into
+three PRs: **6a** named queries (done), **6b** rules, triggers and trigger sweeps (trigger
+sweeps iterate catalog entries with a reactor graph), **6c** portals and pipelines.
+
+**The shape every registry follows (`holon_registry.py`).** A holon's registry for a role is
+the union of graphs, highest precedence first: its own active graphs for the role (declared
+order), the graphs it references as that role, then the dataset graph. An id found in more
+than one keeps the first, and each shadowed definition is reported as a warning, as the
+loaders already do for a duplicate inside one graph. A request naming no holon never comes
+through it. Cache entries for a holon are keyed by holon and a digest of its sources, and
+invalidating a registry kind drops that family too, since a write to one graph can change
+several holons' views.
+
+**6a: named queries.** Every named-query route and MCP tool takes an optional `holon`.
+
+- *Read:* list, get and schema resolve in the merged registry (entries say which graph they
+  came from). The read gate runs over every source graph on each request.
+- *Run:* a read runs against the holon's scope graphs through the Phase 5 dataset
+  parameters; `graph` must be inside the scope, a `targetGraph` outside it falls back to the
+  whole scope. An update names its graphs itself (checked at registration), so `holon` only
+  chooses where it is found.
+- *Register:* into the holon's first own `named-query` graph under `{holon}:query:{id}`; an
+  id it already registers is overwritten in the graph where it lives (the old node removed,
+  including a hand-authored IRI). A holon with no such graph is refused (409
+  `no_registry_graph`): graph creation stays an administrator's catalog act.
+- *Delete:* only from a graph the holon owns (409 `not_own_registry` otherwise), so a holon
+  cannot remove an inherited or dataset definition from under its owner. Deleting a
+  shadowing definition uncovers the inherited one.
+
+Not changed: an unscoped `run` is still definer's rights and not read-gated; read-query
+bodies are not gated at registration. Toolset reachability still keys on the query IRI, so a
+holon query reaches a persona only through a toolset that names `{holon}:query:{id}`.
 
 ### Phase 7 — Adoption and compatibility (S) — implemented
 
@@ -517,7 +545,7 @@ and the child lists its parts.
 5. Phase 5 (done).
 6. Phase 8 (done).
 7. Phase 7 (done).
-8. Phase 6 last, if the first five phases see real use.
+8. Phase 6 last, if the first five phases see real use. 6a (named queries) is done; 6b and 6c follow the same shape.
 
 Each PR carries its own tests and its `whats-new` entry, and leaves a
 catalog-less dataset unchanged.
