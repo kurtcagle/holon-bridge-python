@@ -20,6 +20,20 @@ Access
   the request.
 
 Reading (``GET``) needs an identity but no grant, like the other registries.
+
+CHANGED 2026-12-03 (holon catalog, Phase 6d): every route takes a ``holon`` (IRI or slug
+of a catalogued holon; a query parameter, or a body field where there is a body). A
+holon's portals live in the ``reactor`` graphs it owns, beside its rules and triggers.
+Listing shows the merged view (own graphs, then referenced ones, then the dataset's
+``portals``). Register writes into the holon's first own reactor graph under
+``{holon}:portal:{id}`` (409 ``no_registry_graph`` when it owns none), looks the lock and
+effect up in the holon's merged named-query registry, and needs ``boundary_shapes`` to be
+a graph in the holon's scope (400 ``graph_outside_holon``). Status and delete act only on
+a portal in an own graph (409 ``not_own_registry``). Traverse finds the portal in the
+merged registry (an inherited one can be crossed through the holon), runs its lock and
+effect over the holon's scope, and reads and writes the traveller's position through the
+holon's fluent graphs, needing the write grants of ``POST /fluent/update`` with ``holon``.
+Everything that names no holon is the dataset registry it always was.
 """
 
 from __future__ import annotations
@@ -27,21 +41,27 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, status
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from .. import audit
 from .. import delegation as dg
 from ..acl import check_write
 from ..deps import AnimusDep, ClientDep, ConnDep, SettingsDep
+from .. import holon_catalog as hc
+from ..fluent import FluentGraphs
 from ..fluent_trigger_action import FluentActionInvalid, bind_action
 from ..fuseki import FusekiError
-from ..named_queries import load_named_queries
+from ..holon_registry import RegistryView
+from ..named_queries import load_holon_named_queries, load_named_queries
 from ..portal import (
     PORTAL_STATUSES,
     Portal,
     PortalError,
     deletion_update,
+    load_holon_portals,
     load_portals,
     portal_node,
     registration_update,
@@ -51,6 +71,7 @@ from ..portal import (
 )
 from ..sequence import SequenceError
 from ..trigger_authz import PROBE_FOCUS, TriggerDenied, authorize_reads, require_grant
+from .holon_scope import holon_view, scope_dataset
 
 router = APIRouter(tags=["portals"])
 
@@ -82,12 +103,20 @@ class RegisterPortalRequest(BaseModel):
     status: str = Field(default="Active", pattern="^(Active|Suspended)$")
     label: str | None = None
     description: str | None = None
+    holon: str | None = Field(
+        default=None,
+        description="IRI or slug of a catalogued holon: register into its own reactor graph, "
+        "resolving the lock and effect through its named queries",
+    )
 
     model_config = {"populate_by_name": True}
 
 
 class StatusRequest(BaseModel):
     status: str = Field(..., pattern="^(Active|Suspended)$")
+    holon: str | None = Field(
+        default=None, description="IRI or slug of a catalogued holon that owns the portal"
+    )
 
 
 class TraverseRequest(BaseModel):
@@ -103,6 +132,11 @@ class TraverseRequest(BaseModel):
     description: str | None = None
     asserted_by: str | None = Field(
         default=None, description="Ignored unless it names the authenticated person."
+    )
+    holon: str | None = Field(
+        default=None,
+        description="IRI or slug of a catalogued holon: find the portal in its registry, run the "
+        "lock and effect over its graphs, and cross through its fluent graphs",
     )
 
 
@@ -177,17 +211,70 @@ async def _authorize_query_reads(conn, client, person: str, queries, *, label: s
     return warnings
 
 
+async def _holon_view(holon: str, conn, client, animus) -> RegistryView:
+    """The holon's portal registry sources, after the read gate. Its portals share the
+    ``reactor`` role with its rules and triggers; the dataset's ``portals`` come last."""
+    return await holon_view(
+        holon, conn, client, animus, role="reactor", dataset_graph=conn.graph("portals")
+    )
+
+
+async def _registry(conn, client, animus, holon: str | None):
+    """``(PortalLoadResult, RegistryView | None)``: the dataset registry when no holon
+    is named (exactly as before), otherwise the holon's merged one."""
+    if not holon:
+        return await load_portals(client, conn), None
+    view = await _holon_view(holon, conn, client, animus)
+    return await load_holon_portals(client, conn, view.graphs), view
+
+
+async def _queries(conn, client, animus, holon: str | None):
+    """The named queries a portal's lock and effect are looked up in: the dataset's, or
+    the holon's merged registry."""
+    if not holon:
+        return await load_named_queries(client, conn)
+    view = await holon_view(holon, conn, client, animus, role="named-query")
+    return await load_holon_named_queries(client, conn, view.graphs)
+
+
+def _own_portal(portal: Portal, view: RegistryView) -> None:
+    """A holon changes only portals in graphs it owns; an inherited one is changed where
+    it lives."""
+    if portal.registry not in view.own_graphs:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail={
+                "error": "not_own_registry",
+                "message": (
+                    f"{portal.id!r} comes from <{portal.registry}>, which {view.holon.holon} "
+                    "does not own; change it there"
+                ),
+            },
+        )
+
+
+async def _holon_fluent_graphs(view: RegistryView, conn) -> FluentGraphs:
+    try:
+        return FluentGraphs.for_holon(conn, view.holon)
+    except hc.CatalogError as exc:
+        raise HTTPException(exc.status, detail={"error": exc.code, "message": str(exc)}) from exc
+
+
 # --- registry ------------------------------------------------------------------
 
 
 @router.get("/portals")
 async def list_portals(
-    conn: ConnDep, client: ClientDep, animus: AnimusDep, portal_status: str | None = None
+    conn: ConnDep,
+    client: ClientDep,
+    animus: AnimusDep,
+    portal_status: str | None = None,
+    holon: Annotated[str | None, Query(description="IRI or slug of a catalogued holon")] = None,
 ) -> dict:
     _identified(animus)
-    result = await load_portals(client, conn)
+    result, view = await _registry(conn, client, animus, holon)
     portals = [p for p in result.portals if portal_status is None or p.status == portal_status]
-    return {
+    envelope: dict = {
         "dataset": conn.dataset,
         "graph": conn.graph("portals"),
         "count": len(portals),
@@ -195,16 +282,36 @@ async def list_portals(
         "portals": [p.as_dict() for p in portals],
         "warnings": result.warnings,
     }
+    if view is not None:
+        envelope["holon"] = view.holon.holon
+        envelope["registries"] = [{"graph": s.graph, "origin": s.origin} for s in view.sources]
+        for entry, portal in zip(envelope["portals"], portals):
+            entry["registry"] = portal.registry
+            entry["owned"] = portal.registry in view.own_graphs
+    return envelope
 
 
 @router.get("/portal/{portal_id}")
-async def get_portal(portal_id: str, conn: ConnDep, client: ClientDep, animus: AnimusDep) -> dict:
+async def get_portal(
+    portal_id: str,
+    conn: ConnDep,
+    client: ClientDep,
+    animus: AnimusDep,
+    holon: Annotated[str | None, Query(description="IRI or slug of a catalogued holon")] = None,
+) -> dict:
     _identified(animus)
-    result = await load_portals(client, conn)
+    result, view = await _registry(conn, client, animus, holon)
     portal = result.by_id(portal_id)
     if portal is None:
         raise _not_found(portal_id, [p.id for p in result.portals])
-    return portal.as_dict()
+    if view is None:
+        return portal.as_dict()
+    return {
+        **portal.as_dict(),
+        "registry": portal.registry,
+        "owned": portal.registry in view.own_graphs,
+        "holon": view.holon.holon,
+    }
 
 
 @router.post("/portal")
@@ -213,16 +320,50 @@ async def register_portal(
 ) -> dict:
     person = _identified(animus)
     registry = conn.graph("portals")
+    view: RegistryView | None = None
+    existing: Portal | None = None
+    node = ""
+    if body.holon:
+        view = await _holon_view(body.holon, conn, client, animus)
+        if not view.own_graphs:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail={
+                    "error": "no_registry_graph",
+                    "message": (
+                        f"{view.holon.holon} owns no reactor graph; add one with "
+                        "add_holon_graph (role 'reactor') first"
+                    ),
+                },
+            )
+        if body.boundary_shapes and body.boundary_shapes not in view.holon.scope_graphs():
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error": "graph_outside_holon",
+                    "message": f"{body.boundary_shapes} is not one of {view.holon.holon}'s graphs "
+                    "or references",
+                },
+            )
+        # An id this holon already registers is overwritten where it is; a new one goes
+        # into the first own graph. An inherited or dataset portal of the same id is
+        # left alone: the holon's own shadows it.
+        registry = view.own_graphs[0]
+        node = f"{view.holon.holon}:portal:{body.id}"
+        found = (await load_holon_portals(client, conn, view.graphs)).by_id(body.id)
+        if found is not None and found.registry in view.own_graphs:
+            existing = found
+            registry = found.registry  # type: ignore[assignment]
     try:
         await require_grant(_query_fn(client, conn), conn, person, registry)
     except TriggerDenied as exc:
         raise _denied(exc) from exc
 
-    queries = await load_named_queries(client, conn)
+    queries = await _queries(conn, client, animus, body.holon)
     warnings = await _authorize_query_reads(conn, client, person, queries, label="lock", ident=body.lock)
     warnings += await _authorize_query_reads(conn, client, person, queries, label="effect", ident=body.effect)
 
-    node = portal_node(conn, body.id)
+    node = node or portal_node(conn, body.id)
     try:
         turtle = render_portal_turtle(
             node=node,
@@ -242,13 +383,26 @@ async def register_portal(
     except PortalError as exc:
         raise _portal_error(exc) from exc
 
+    update = registration_update(registry, node, turtle)
+    if existing is not None and existing.iri != node:
+        # Hand-authored under another IRI: replace it, so the id stays unique.
+        update = f"{deletion_update(registry, existing.iri)} ;\n{update}"
+
     audit.annotate(graphs=[registry])
     try:
-        await client.update(conn, registration_update(registry, node, turtle))
+        await client.update(conn, update)
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
 
-    return {"ok": True, "id": body.id, "iri": node, "graph": registry, "status": body.status, "warnings": warnings}
+    return {
+        "ok": True,
+        "id": body.id,
+        "iri": node,
+        "graph": registry,
+        "status": body.status,
+        "warnings": warnings,
+        **({"holon": view.holon.holon} if view is not None else {}),
+    }
 
 
 @router.post("/portal/{portal_id}/status")
@@ -257,15 +411,23 @@ async def set_portal_status(
 ) -> dict:
     person = _identified(animus)
     registry = conn.graph("portals")
-    try:
-        await require_grant(_query_fn(client, conn), conn, person, registry)
-    except TriggerDenied as exc:
-        raise _denied(exc) from exc
+    if not body.holon:
+        try:
+            await require_grant(_query_fn(client, conn), conn, person, registry)
+        except TriggerDenied as exc:
+            raise _denied(exc) from exc
 
-    result = await load_portals(client, conn)
+    result, view = await _registry(conn, client, animus, body.holon)
     portal = result.by_id(portal_id)
     if portal is None:
         raise _not_found(portal_id, [p.id for p in result.portals])
+    if view is not None:
+        _own_portal(portal, view)
+        registry = portal.registry  # type: ignore[assignment]
+        try:
+            await require_grant(_query_fn(client, conn), conn, person, registry)
+        except TriggerDenied as exc:
+            raise _denied(exc) from exc
 
     audit.annotate(graphs=[registry])
     try:
@@ -274,25 +436,44 @@ async def set_portal_status(
         raise _portal_error(exc) from exc
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
-    return {"ok": True, "id": portal_id, "status": body.status}
+    return {
+        "ok": True,
+        "id": portal_id,
+        "status": body.status,
+        **({"holon": view.holon.holon} if view is not None else {}),
+    }
 
 
 @router.delete("/portal/{portal_id}")
-async def delete_portal(portal_id: str, conn: ConnDep, client: ClientDep, animus: AnimusDep) -> dict:
+async def delete_portal(
+    portal_id: str,
+    conn: ConnDep,
+    client: ClientDep,
+    animus: AnimusDep,
+    holon: Annotated[str | None, Query(description="IRI or slug of a catalogued holon")] = None,
+) -> dict:
     """Remove a portal. Fluents of its position property become directly writable
     again (unless another portal governs the same property). Past crossings stay in
-    the ledger."""
+    the ledger. With ``holon``, only a portal in a graph the holon owns."""
     person = _identified(animus)
     registry = conn.graph("portals")
-    try:
-        await require_grant(_query_fn(client, conn), conn, person, registry, replace=True)
-    except TriggerDenied as exc:
-        raise _denied(exc) from exc
+    if not holon:
+        try:
+            await require_grant(_query_fn(client, conn), conn, person, registry, replace=True)
+        except TriggerDenied as exc:
+            raise _denied(exc) from exc
 
-    result = await load_portals(client, conn)
+    result, view = await _registry(conn, client, animus, holon)
     portal = result.by_id(portal_id)
     if portal is None:
         raise _not_found(portal_id, [p.id for p in result.portals])
+    if view is not None:
+        _own_portal(portal, view)
+        registry = portal.registry  # type: ignore[assignment]
+        try:
+            await require_grant(_query_fn(client, conn), conn, person, registry, replace=True)
+        except TriggerDenied as exc:
+            raise _denied(exc) from exc
 
     audit.annotate(graphs=[registry])
     try:
@@ -324,12 +505,21 @@ async def traverse_portal(
             detail="asserted_by is set from your authenticated identity; omit it, or name yourself.",
         )
 
-    result = await load_portals(client, conn)
+    result, view = await _registry(conn, client, animus, body.holon)
     portal: Portal | None = result.by_id(portal_id)
     if portal is None:
         raise _not_found(portal_id, [p.id for p in result.portals])
 
-    graphs = [conn.graph("events"), conn.scene_graph, conn.graph("sequences")]
+    fluent_graphs: FluentGraphs | None = None
+    scope: dict | None = None
+    if view is not None:
+        # The holon's own ledger and scene graphs, the refusal off Fuseki, and the read
+        # gate over the whole scope the lock and effect will run against.
+        fluent_graphs = await _holon_fluent_graphs(view, conn)
+        scope = await scope_dataset(view, None, None, conn, client, animus)
+        graphs = [fluent_graphs.ledger, fluent_graphs.scene, conn.graph("sequences")]
+    else:
+        graphs = [conn.graph("events"), conn.scene_graph, conn.graph("sequences")]
     digest, size = audit.payload_digest(json.dumps(body.model_dump(mode="json"), sort_keys=True))
     audit.annotate(graphs=graphs, payload_hash=digest, payload_bytes=size)
 
@@ -342,7 +532,7 @@ async def traverse_portal(
             audit.annotate(reason=detail)
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=detail)
 
-    queries = await load_named_queries(client, conn)
+    queries = await _queries(conn, client, animus, body.holon)
     await _authorize_query_reads(conn, client, person, queries, label="lock", ident=portal.lock or None)
     await _authorize_query_reads(conn, client, person, queries, label="effect", ident=portal.effect or None)
 
@@ -357,6 +547,9 @@ async def traverse_portal(
             asserted_datetime=_as_utc(body.asserted_datetime),
             description=body.description,
             gate_scope=settings.fluent_gate_scope,
+            graphs=fluent_graphs,
+            queries=queries if view is not None else None,
+            scope=scope,
         )
     except PortalError as exc:
         raise _portal_error(exc) from exc
@@ -379,6 +572,7 @@ async def traverse_portal(
         "transaction": crossing.transaction.transaction,
         "effectsApplied": crossing.effects_applied,
         "assertedBy": person,
+        **({"holon": view.holon.holon} if view is not None else {}),
         "updates": [
             {
                 "fluent": r.fluent,

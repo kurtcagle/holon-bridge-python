@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-holon-catalog-plan
 title: "Holon Catalog — Implementation Plan for holon-bridge-python"
 type: databook
-version: 0.11.0
+version: 0.12.0
 created: 2026-12-01
 updated: 2026-12-03
 author:
@@ -16,7 +16,7 @@ description: >
   graphs, bridge-minted holon identity, and holon-level configuration defaults.
   Based on a read of the repository at b6b3dfd (PR #113). Web apps (Holon
   Navigator, admin screens) and Core-spec wording are out of scope.
-status: phases-1-5-6a-6b-6c-7-8-implemented
+status: phases-1-5-6a-6b-6c-6d-7-8-implemented
 ---
 
 # Holon Catalog — Implementation Plan
@@ -434,12 +434,13 @@ Limits, stated plainly:
   dataset replacing `FROM`) and is skipped unless `HOLONBRIDGE_TEST_FUSEKI_URL` is set. The unit
   tests use an emulation of that behaviour.
 
-### Phase 6 — Per-holon registries (L, optional, last) — 6a, 6b and 6c implemented
+### Phase 6 — Per-holon registries (L, optional, last) — 6a, 6b, 6c and 6d implemented
 
 Named queries, rules, triggers, portals, pipelines. The catalog already allows
 declaring a `hasNamedQueryGraph`. Lookup becomes holon first, then dataset. Split into
 four PRs: **6a** named queries (done), **6b** rules (done), **6c** triggers and trigger
-sweeps (done; sweeps iterate catalog entries with a reactor graph), **6d** portals and pipelines.
+sweeps (done; sweeps iterate catalog entries with a reactor graph), **6d** portals (done; pipelines
+deferred, see below).
 
 **Roles.** There is no separate rule role: a holon's rules and triggers both live in its
 `reactor` graphs, told apart by type as the loaders already do. The dataset keeps them in
@@ -529,6 +530,40 @@ Not changed: an unscoped `run` is still definer's rights and not read-gated; rea
 bodies are not gated at registration. Toolset reachability still keys on the query IRI, so a
 holon query reaches a persona only through a toolset that names `{holon}:query:{id}`.
 
+**6d: portals.** The portal routes (`list`, `get`, `register`, `status`, `delete`, `traverse`) and
+MCP tools take `holon`. Portals live in the holon's `reactor` graphs beside its rules and triggers
+(told apart by type; no new catalog role); the dataset keeps them in `portals`, which comes last in
+the merged view. The decisions:
+
+- **Governance follows the write.** A portal makes its position property portal-governed, so a
+  fluent written through a holon (`POST /fluent/update`, `/fluent/updates` with `holon`) must be
+  checked against that holon's portals as well as the dataset's. `governing_portals` therefore
+  reads portals from the holon's registry graphs (own, referenced, dataset) and its fluent
+  declaration from the holon's scene graphs. Reading only the dataset graph would let a holon
+  portal fail open. A dataset-wide write of the same fluent IRI is a separate, legacy state and is
+  not governed by a holon's portal.
+- **Crossing through a holon.** The portal is found in the merged registry, so an inherited portal
+  can be crossed through the inheritor. The traveller's position fluent is read from the holon's
+  scene graphs, its current value and the transaction use the holon's fluent graphs
+  (`FluentGraphs.for_holon`, 409 `no_graph_for_role` if it has no fluent graph), and the lock and
+  effect named queries come from the holon's merged named-query registry and run over its scope
+  (Fuseki only, 400 `holon_scope_unsupported` otherwise). The caller needs the write grants
+  `POST /fluent/update` needs with `holon`, and read access across the scope.
+- **Register** writes into the holon's first own reactor graph under `{holon}:portal:{id}` (409
+  `no_registry_graph` when it owns none); an id the holon already has is replaced where it lives,
+  including one hand-authored under another IRI; an inherited or dataset portal of the same id is
+  shadowed, not touched. The lock and effect are resolved through the holon's registry, and
+  `boundary_shapes` must be a graph in the holon's scope (400 `graph_outside_holon`). **Status**
+  and **delete** act only on a portal in an own graph (409 `not_own_registry`).
+
+Not changed: lifecycle `write_block` and `resolve_successor` stay dataset-wide, as before; trigger
+fluent actions (`fluent_trigger_action`) still check the dataset's portals, since agent and fluent
+actions are not supported in a holon.
+
+Known limits: **pipelines are deferred** (they stay dataset-wide; the decision was to land portals
+first and see how holons use the registries); the 409 `portal_governed` message can name the id of
+a portal in a referenced graph the caller may not read.
+
 ### Phase 7 — Adoption and compatibility (S) — implemented
 
 `POST /catalog/adopt` (administrators; MCP `adopt_catalog_holon`) writes one catalog entry
@@ -604,7 +639,7 @@ and the child lists its parts.
 5. Phase 5 (done).
 6. Phase 8 (done).
 7. Phase 7 (done).
-8. Phase 6 last, if the first five phases see real use. 6a (named queries), 6b (rules) and 6c (triggers) are done; 6d follows the same shape.
+8. Phase 6 last, if the first five phases see real use. 6a (named queries), 6b (rules), 6c (triggers) and 6d (portals) are done; pipelines per holon are deferred.
 
 Each PR carries its own tests and its `whats-new` entry, and leaves a
 catalog-less dataset unchanged.

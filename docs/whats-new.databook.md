@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.50
+version: 1.0.51
 created: 2026-09-27
 updated: 2026-12-03
 author:
@@ -46,6 +46,25 @@ process:
 
 ## Log
 
+### 2026-12-03 (portals belong to a holon)
+
+- **The portal routes and MCP tools take an optional `holon`** (`list_portals`, `register_portal`,
+  `set_portal_status`, `delete_portal`, `traverse_portal`; `GET /portal/{id}` too). Without it nothing changes.
+  With it the registry is the holon's merged view of its own `reactor` graphs, those it references and the
+  dataset's `portals`; each entry says which graph it came from (`registry`) and whether the holon owns it
+  (`owned`).
+- **A holon's portal governs its position property for fluents written through that holon.** `update_fluent` and
+  `update_fluents` with `holon` now check the holon's portals as well as the dataset's, so a portal registered in
+  a holon cannot be bypassed by a direct write. A dataset-wide write of the same fluent IRI is unchanged.
+- **Crossing through a holon** finds the portal in the merged registry (an inherited one works), reads and moves
+  the traveller's position in the holon's own fluent graphs, and runs the lock and effect, resolved through the
+  holon's named queries, over the holon's scope (Fuseki only).
+- **Register, status and delete:** registration writes into the holon's first own reactor graph under
+  `{holon}:portal:{id}` (409 `no_registry_graph` if it owns none) and replaces an id the holon already has;
+  `boundary_shapes` must lie in the holon's scope (400 `graph_outside_holon`); status and delete act only on an
+  own graph (409 `not_own_registry`).
+- **Not done:** pipelines per holon are deferred and stay dataset-wide.
+
 ### 2026-12-03 (triggers belong to a holon, and sweeps visit holons)
 
 - **The trigger routes and MCP tools take an optional `holon`** (`list_named_triggers`, `get_named_trigger`,
@@ -65,7 +84,7 @@ process:
 - **Sweeps and hooks visit holons.** After a write the dataset's triggers run as before, then each holon with a
   reactor graph whose scope reaches the graphs written (all of them when unknown); the fluent hook and the
   scheduler's temporal sweep visit every holon with triggers. A dataset with no catalog is unchanged.
-- **Next:** portals and pipelines (6d).
+- **Next:** portals (6d).
 
 ### 2026-12-03 (named rules can be found and run per holon)
 
@@ -1114,6 +1133,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-03-d a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Portals belong to a holon" ;
+    dcterms:description "GET /portals, GET /portal/{id}, POST /portal, POST /portal/{id}/status, DELETE /portal/{id}, POST /portal/{id}/traverse and the matching MCP tools take an optional holon. portal.load_holon_portals merges a holon's reactor graphs, those it references and the dataset's portals graph (first definition wins, shadow warnings) and Portal.registry records the source graph; list and get entries gain registry and owned when a holon is named. portal.portal_registry_graphs gives the graphs whose portals govern a write made through a holon, and governing_portals takes them (portal_graphs) beside the fluent's declaration graphs (state_graphs), so POST /fluent/update and /fluent/updates with holon refuse a holon-governed position property (409 portal_governed) and a dataset portal still governs a holon's fluents; a dataset-wide write of the same fluent IRI is unchanged. traverse takes graphs, queries and scope: the position fluent is read from the holon's scene graphs, its current value and the transaction use the holon's FluentGraphs (409 no_graph_for_role when it has no fluent graph), the lock and effect resolve through the holon's merged named-query registry and run over its scope (Fuseki only, 400 holon_scope_unsupported otherwise), and the caller needs the write grants of POST /fluent/update with holon plus read access across the scope. Register writes into the holon's first own reactor graph under {holon}:portal:{id}, replacing an id the holon already has (even one authored under another IRI) and shadowing an inherited one, 409 no_registry_graph when it owns none, 400 graph_outside_holon for boundary_shapes outside the scope; status and delete act only on an own graph (409 not_own_registry). Without a holon every route behaves as before. Known limits: pipelines are deferred and stay dataset-wide, lifecycle write_block and resolve_successor and trigger fluent actions still check the dataset's portals, the portal_governed message can name a portal id from a referenced graph the caller may not read, and nothing was run against a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-03-c a hb:ReleaseNote ;
     dcterms:date "2026-12-03"^^xsd:date ;
