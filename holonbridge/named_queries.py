@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .conn import Conn
 from .fuseki import FusekiClient, FusekiError
@@ -146,6 +146,10 @@ class NamedQuery:
     target_graph: str | None = None
     params: list[Parameter] = field(default_factory=list)
     source: str = "rdf"
+    #: The registry graph this definition was read from. Lets a holon-scoped
+    #: delete or overwrite find the graph that owns it; ``None`` for a query
+    #: built by hand.
+    registry: str | None = None
 
     @property
     def declared(self) -> dict[str, Parameter]:
@@ -430,6 +434,7 @@ async def load_named_queries(
             query_type=declared_type or form(sparql),
             target_graph=pick(props, _QUERY_FIELDS["target_graph"]),
             params=sorted(resolved_params, key=lambda p: p.name),
+            registry=registry,
         )
 
         if query_id in seen:
@@ -453,6 +458,33 @@ async def load_named_queries(
 
     queries.sort(key=lambda q: q.id)
     return LoadResult(queries=queries, warnings=warnings)
+
+
+async def load_holon_named_queries(
+    client: FusekiClient, conn: Conn, graphs: Sequence[str]
+) -> LoadResult:
+    """Load the registries of several graphs as one, highest precedence first.
+
+    ``graphs`` is a holon's registry sources in order (own, then referenced, then
+    the dataset graph). An id found in more than one graph keeps the first
+    definition; each shadowed one is reported as a warning. A graph that fails to
+    load contributes its warning and nothing else, as in :func:`load_named_queries`.
+    """
+    merged: dict[str, NamedQuery] = {}
+    warnings: list[str] = []
+    for graph in graphs:
+        result = await load_named_queries(client, conn, graph=graph)
+        warnings.extend(result.warnings)
+        for query in result.queries:
+            kept = merged.get(query.id)
+            if kept is None:
+                merged[query.id] = query
+            else:
+                warnings.append(
+                    f"id {query.id!r} in <{graph}> is shadowed by <{kept.iri}> "
+                    f"in <{kept.registry}>"
+                )
+    return LoadResult(queries=sorted(merged.values(), key=lambda q: q.id), warnings=warnings)
 
 
 # --- binding ------------------------------------------------------------------

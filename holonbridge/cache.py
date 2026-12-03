@@ -58,6 +58,16 @@ class RegistryCache:
     def invalidate(self, conn: Conn, kind: str | None = None) -> None:
         if kind is not None:
             self._entries.pop(self._key(conn, kind), None)
+            # A kind can also be cached per holon, as ``{kind}@{holon}@{digest}``;
+            # dropping the kind drops that family too, since a write to one
+            # registry graph can change what several holons read.
+            family = f"{kind}@"
+            for key in [
+                k
+                for k in self._entries
+                if k[0] == conn.base_url and k[1] == conn.dataset and k[2].startswith(family)
+            ]:
+                self._entries.pop(key, None)
             return
         for key in [
             k

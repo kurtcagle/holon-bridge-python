@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.47
+version: 1.0.48
 created: 2026-09-27
-updated: 2026-12-02
+updated: 2026-12-03
 author:
   - name: Kurt Cagle
     iri: https://holongraph.com/people/kurt-cagle
@@ -45,6 +45,26 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-03 (named queries can be registered, found and run per holon)
+
+- **Every named-query route and MCP tool takes an optional `holon`** (IRI or slug). Without it nothing
+  changes. With it the registry is the holon's: the `named-query` graphs it owns first, then those it
+  references, then the dataset registry. An id found in more than one keeps the first, and each shadowed
+  definition is reported as a warning. List entries say which graph they came from.
+- **`run_named_query` with a `holon`** runs a read against that holon alone, its own graphs and the ones it
+  references (Fuseki only, as for scoped queries). `graph` must be one of them; a query's own `targetGraph`
+  is used only when it lies inside the scope. An update names its own graphs, so `holon` only chooses where
+  it is found.
+- **`register_named_query` with a `holon`** writes into the holon's first own `named-query` graph under
+  `{holon}:query:{id}` (an id it already registers is overwritten where it lives). A holon with no such
+  graph gets a 409 telling you to add one with `add_holon_graph`. **`delete_named_query` with a `holon`**
+  removes only from a graph the holon owns; an inherited or dataset query is refused (409) rather than
+  deleted from under its owner.
+- **Read gate:** a registry read reaches its graphs, so a caller who may not read a restricted holon (or one
+  it references) gets a 403, checked on every request and not once per cached load.
+- **Not yet:** rules, triggers, portals and pipelines are still dataset-wide (Phases 6b and 6c); read
+  named-query bodies are still not gated at registration; the unscoped `run` is unchanged.
 
 ### 2026-12-02 (an existing dataset can be adopted as a catalogued holon)
 
@@ -1057,6 +1077,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-03-a a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Named queries can be registered, found and run per holon" ;
+    dcterms:description "GET /named-queries, GET /named-query/{id}, /schema, POST /named-query/{id}/run, POST /named-queries/reload, POST /named-query, DELETE /named-query/{id} and the matching MCP tools take an optional holon. holon_registry.registry_view gives a holon's registry sources for a role: its own active graphs, then graphs it references for that role, then the dataset graph; named_queries.load_holon_named_queries merges them, the first definition of an id winning and each shadowed one reported as a warning, and NamedQuery.registry records the source graph. The cache keys a holon view by holon and a digest of its sources, and RegistryCache.invalidate(kind) now also drops that kind's per-holon family. acl.holon_read_gate runs over every source graph on every request. A holon run scopes reads with the Phase 5 dataset parameters (400 graph_outside_holon for a graph outside the scope, 400 holon_scope_unsupported off Fuseki, 403 for a restricted graph in the scope); an update is not scoped. Register writes into the holon's first own named-query graph under {holon}:query:{id}, overwriting in the graph where the holon already has the id (409 no_registry_graph when it owns none); delete removes only from an owned graph (409 not_own_registry otherwise) and keeps the dataset registry's permission-before-existence order. Without a holon every route behaves as before. Known limits: rules, triggers, portals and pipelines stay dataset-wide, registration into a holon needs the catalog to have declared a named-query graph (administrators), an unscoped run is not read-gated. Tested on rdflib with a scoped-dataset stand-in, not a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-02-h a hb:ReleaseNote ;
     dcterms:date "2026-12-02"^^xsd:date ;
