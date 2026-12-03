@@ -29,16 +29,20 @@ from ..acl import check_replace, check_write
 from ..deps import AnimusDep, ClientDep, ConnDep, PersonasDep, RegistryDep, SettingsDep
 from ..fuseki import FusekiError, FusekiTimeout
 from ..trigger_hook import after_write
+from ..holon_catalog import ACTIVE
+from ..holon_registry import RegistryView, registry_view
 from ..named_rules import (
     RULE_STATUSES,
     WRITE_MODES,
     RuleError,
     RuleSuspended,
     execute_named_rule,
+    load_holon_named_rules,
     load_named_rules,
 )
 from ..params import ParameterError
 from ..toolset import bind_persona_param, resolve_reachable
+from .holon_scope import holon_view, scope_dataset
 
 router = APIRouter(tags=["named-rules"])
 KIND = "named-rules"
@@ -64,12 +68,67 @@ class RunRuleRequest(BaseModel):
         default=False, description="return the bound CONSTRUCT without running it"
     )
     timeout: float | None = Field(default=60.0, gt=0, le=900)
+    holon: str | None = Field(
+        default=None,
+        description=(
+            "IRI or slug of a catalogued holon: find the rule in its registry, read "
+            "through its graphs, and write only into graphs it owns"
+        ),
+    )
 
 
 class RunAllRequest(BaseModel):
     params: dict[str, object] = Field(default_factory=dict)
     stop_on_error: bool = True
     timeout: float | None = Field(default=60.0, gt=0, le=900)
+    holon: str | None = Field(
+        default=None, description="IRI or slug of a catalogued holon, as for a single run"
+    )
+
+
+async def _holon_view(holon: str, conn, client, animus) -> RegistryView:
+    # A holon's rules share its ``reactor`` graphs with its triggers; the dataset
+    # keeps them in a graph of their own, which is the last place to look.
+    return await holon_view(
+        holon, conn, client, animus, role="reactor", dataset_graph=conn.graph("named-rules")
+    )
+
+
+async def _registry(conn, client, animus, cache, holon: str | None, *, refresh: bool = False):
+    """``(RuleLoadResult, RegistryView | None)``: the dataset registry when no holon
+    is named (exactly as before), otherwise the holon's merged one."""
+    if not holon:
+        result = await cache.get(client, conn, kind=KIND, loader=load_named_rules, refresh=refresh)
+        return result, None
+    view = await _holon_view(holon, conn, client, animus)
+
+    async def loader(c, cn):
+        return await load_holon_named_rules(c, cn, view.graphs)
+
+    result = await cache.get(
+        client, conn, kind=view.cache_kind(KIND), loader=loader, refresh=refresh
+    )
+    return result, view
+
+
+async def _holon_run_scope(
+    view: RegistryView, rule, target_override: str | None, conn, client, animus
+) -> dict[str, object]:
+    """For a holon run: the dataset the rule reads through, after checking that it
+    writes only into a graph the holon owns. A rule found through a holon is that
+    holon's to run; one aimed at the dataset's graphs, or another holon's, is not."""
+    target = target_override or rule.target_graph
+    owned = {g.iri for g in view.holon.graphs if g.status == ACTIVE}
+    if target not in owned:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "target_outside_holon",
+                "id": rule.id,
+                "message": f"{target} is not an active graph of {view.holon.holon}; a holon run writes only into its own",
+            },
+        )
+    return await scope_dataset(view, None, None, conn, client, animus)
 
 
 def _not_found(rule_id: str, available_ids: list[str]) -> HTTPException:
@@ -111,10 +170,9 @@ async def list_named_rules(
     cache: RegistryDep,
     rule_status: str | None = Query(default=None, pattern="^(Active|Suspended|Deprecated)$"),
     refresh: bool = Query(default=False),
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
-    result = await cache.get(
-        client, conn, kind=KIND, loader=load_named_rules, refresh=refresh
-    )
+    result, view = await _registry(conn, client, animus, cache, holon, refresh=refresh)
 
     persona, _source = personas.get(person_id=animus.person, dataset=conn.dataset)
     reachable_ids = await _reachable_ids(result, conn, client, persona)
@@ -122,7 +180,7 @@ async def list_named_rules(
     rules = [r for r in result.rules if r.id in reachable_ids]
     if rule_status:
         rules = [r for r in rules if r.status == rule_status]
-    return {
+    envelope: dict = {
         "dataset": conn.dataset,
         "graph": conn.graph("named-rules"),
         "count": len(rules),
@@ -131,11 +189,19 @@ async def list_named_rules(
         "rules": [r.summary() for r in rules],
         "warnings": result.warnings,
     }
+    if view is not None:
+        envelope["holon"] = view.holon.holon
+        envelope["registries"] = [{"graph": s.graph, "origin": s.origin} for s in view.sources]
+        for entry, rule in zip(envelope["rules"], rules):
+            entry["registry"] = rule.registry
+    return envelope
 
 
-async def _load_and_authorise(rule_id: str, conn, client, animus, personas, cache):
+async def _load_and_authorise(
+    rule_id: str, conn, client, animus, personas, cache, holon: str | None = None
+):
     """Same shape as routes/named_queries.py's helper of the same name."""
-    result = await cache.get(client, conn, kind=KIND, loader=load_named_rules)
+    result, view = await _registry(conn, client, animus, cache, holon)
     rule = result.by_id(rule_id)
     available_ids = [r.id for r in result.rules]
     if rule is None:
@@ -147,7 +213,7 @@ async def _load_and_authorise(rule_id: str, conn, client, animus, personas, cach
     if rule.id not in reachable_ids:
         raise _not_found(rule_id, sorted(reachable_ids))
 
-    return rule, persona
+    return rule, persona, view
 
 
 @router.get("/named-rule/{rule_id}")
@@ -158,11 +224,12 @@ async def get_named_rule(
     animus: AnimusDep,
     personas: PersonasDep,
     cache: RegistryDep,
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
-    rule, _persona = await _load_and_authorise(
-        rule_id, conn, client, animus, personas, cache
+    rule, _persona, _view = await _load_and_authorise(
+        rule_id, conn, client, animus, personas, cache, holon
     )
-    return rule.detail()
+    return {**rule.detail(), "registry": rule.registry} if holon else rule.detail()
 
 
 @router.post("/named-rule/{rule_id}/run")
@@ -175,8 +242,8 @@ async def run_named_rule(
     personas: PersonasDep,
     cache: RegistryDep,
 ) -> dict:
-    rule, persona = await _load_and_authorise(
-        rule_id, conn, client, animus, personas, cache
+    rule, persona, view = await _load_and_authorise(
+        rule_id, conn, client, animus, personas, cache, body.holon
     )
     persona_iri = conn.persona_graph(persona) if persona else None
     params = bind_persona_param(
@@ -184,6 +251,9 @@ async def run_named_rule(
         persona_iri=persona_iri,
         declares_persona="persona" in rule.declared,
     )
+    scope: dict[str, object] | None = None
+    if view is not None:
+        scope = await _holon_run_scope(view, rule, body.target_graph, conn, client, animus)
 
     if body.dry_run:
         from ..named_rules import bind_rule  # noqa: PLC0415 - only needed here
@@ -201,11 +271,13 @@ async def run_named_rule(
             "writeMode": (body.write_mode or rule.write_mode).capitalize(),
             "executed": False,
             "sparql": sparql,
+            **({"holon": view.holon.holon} if view is not None else {}),
         }
 
-    return await _run(
-        conn, client, rule, params, body.write_mode, body.timeout, body.target_graph
+    done = await _run(
+        conn, client, rule, params, body.write_mode, body.timeout, body.target_graph, scope
     )
+    return {**done, "holon": view.holon.holon} if view is not None else done
 
 
 @router.post("/named-rules/run")
@@ -231,7 +303,7 @@ async def run_all_named_rules(
     never run, never an error. A bulk "run everything" shouldn't be a way
     to invoke a rule a targeted `run_named_rule` call would have refused.
     """
-    result = await cache.get(client, conn, kind=KIND, loader=load_named_rules)
+    result, view = await _registry(conn, client, animus, cache, body.holon)
     persona, _source = personas.get(person_id=animus.person, dataset=conn.dataset)
     reachable_ids = await _reachable_ids(result, conn, client, persona)
     persona_iri = conn.persona_graph(persona) if persona else None
@@ -245,8 +317,13 @@ async def run_all_named_rules(
             body.params, persona_iri=persona_iri, declares_persona="persona" in rule.declared
         )
         try:
+            scope = (
+                await _holon_run_scope(view, rule, None, conn, client, animus)
+                if view is not None
+                else None
+            )
             runs.append(
-                await _run(conn, client, rule, rule_params, None, body.timeout)
+                await _run(conn, client, rule, rule_params, None, body.timeout, None, scope)
             )
         except HTTPException as exc:
             errors.append({"ruleId": rule.id, "detail": exc.detail})
@@ -261,16 +338,34 @@ async def run_all_named_rules(
         "results": runs,
         "errors": errors,
         "warnings": result.warnings,
+        **({"holon": view.holon.holon} if view is not None else {}),
     }
 
 
 @router.post("/named-rules/reload")
 async def reload_named_rules(
-    conn: ConnDep, client: ClientDep, cache: RegistryDep
+    conn: ConnDep,
+    client: ClientDep,
+    cache: RegistryDep,
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
     """Registry cache maintenance, not tool access — deliberately left
-    ungated, same reasoning as named-queries' matching route."""
+    ungated, same reasoning as named-queries' matching route. With ``holon`` it
+    drops the merged views and reports nothing about their content."""
     cache.invalidate(conn, KIND)
+    if holon:
+        try:
+            entry = await registry_view(
+                client, conn, holon, "reactor", dataset_graph=conn.graph("named-rules")
+            )
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+        if entry is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail={"error": "unknown_holon", "message": f"no catalogued holon {holon!r}"},
+            )
+        return {"ok": True, "dataset": conn.dataset, "holon": entry.holon.holon}
     result = await cache.get(
         client, conn, kind=KIND, loader=load_named_rules, refresh=True
     )
@@ -282,7 +377,7 @@ async def reload_named_rules(
     }
 
 
-async def _run(conn, client, rule, params, write_mode, timeout, target_graph=None) -> dict:  # noqa: ANN001
+async def _run(conn, client, rule, params, write_mode, timeout, target_graph=None, scope=None) -> dict:  # noqa: ANN001
     try:
         run = await execute_named_rule(
             conn,
@@ -292,6 +387,7 @@ async def _run(conn, client, rule, params, write_mode, timeout, target_graph=Non
             write_mode=write_mode,
             target_graph=target_graph,
             timeout=timeout,
+            **({"scope": scope} if scope else {}),
         )
     except RuleSuspended as exc:
         raise HTTPException(
