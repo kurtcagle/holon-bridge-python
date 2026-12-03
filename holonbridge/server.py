@@ -21,6 +21,7 @@ from .config import BankStore, Settings, get_settings
 from .store import make_client
 from .cache import RegistryCache
 from .conn import resolve_conn
+from .focus import FocusStore
 from .persona_state import PersonaStore
 from .routes import (
     agents as agent_routes,
@@ -28,17 +29,21 @@ from .routes import (
     banks,
     dataset_admin,
     dataset_claim,
+    backend_admin,
+    catalog as catalog_routes,
     dataset_create,
     dataset_export,
     dataset_snapshot,
     delegation,
     events,
+    focus,
     fluent,
     fluent_grants as fluent_grant_routes,
     graphs,
     holon_routes,
     identity_admin,
     lifecycle as lifecycle_routes,
+    media,
     named_projections,
     named_queries,
     named_rules,
@@ -70,6 +75,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # rather than as MCP-layer module state like the dataset/bank
         # overrides.
         application.state.personas = PersonaStore()
+        # Per-person saved focus (avatar + optional time) -- see focus.py.
+        application.state.focus = FocusStore()
         # Admin act_as impersonation state -- see acting_as.py. Same
         # per-process, held-on-app.state shape as personas above, but
         # deliberately not persisted to disk: a restart should always
@@ -136,9 +143,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(dataset_claim.router)
     app.include_router(dataset_create.router)
     app.include_router(dataset_snapshot.router)
+    app.include_router(backend_admin.router)
     app.include_router(dataset_export.router)
     app.include_router(delegation.router)
     app.include_router(audit_routes.router)
+    app.include_router(catalog_routes.router)
     app.include_router(named_queries.router)
     app.include_router(named_projections.router)
     app.include_router(named_rules.router)
@@ -149,6 +158,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(scheduler_routes.router)
     app.include_router(projection.router)
     app.include_router(persona.router)
+    app.include_router(media.router)
+    app.include_router(focus.router)
     app.include_router(whoami.router)
     return app
 

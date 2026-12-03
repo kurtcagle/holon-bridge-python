@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.39
+version: 1.0.53
 created: 2026-09-27
-updated: 2026-11-17
+updated: 2026-12-03
 author:
   - name: Kurt Cagle
     iri: https://holongraph.com/people/kurt-cagle
@@ -45,6 +45,253 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-03 (per-fluent write grants, scoped to a holon)
+
+- **A `holon:FluentGrant` lets a person write named fluents without the three graph grants** (PR #110, brought up
+  to date with the holon catalog). `POST /fluent/update` and `/fluent/update-many` accept the caller's graph grants
+  as before, or a live grant that covers every fluent in the request. A grant gives no graph write, is revocable
+  (the record is kept with `holon:revokedAt`), and may carry a `holon:validUntil`. `POST /fluent-grant`,
+  `POST /fluent-grant/revoke` and `GET /fluent-grant` are admin only, checked against the real caller so `act_as`
+  cannot mint one.
+- **A grant is dataset-wide or for one holon, and never crosses.** `POST /fluent-grant` takes an optional `holon`
+  (slug or IRI, 404 `unknown_holon` otherwise) stored as `holon:inHolon` under the catalog IRI. A write through a
+  holon (`holon` on the fluent routes, which writes that holon's own graphs) is covered only by a grant for that
+  holon; a dataset-wide write only by a dataset-wide grant; one holon's grant never covers another's. A record that
+  names more than one holon covers nothing.
+- **Audit:** `authorised_by` names the grant (the first, for a batch covered by several) and `authorised_reason`
+  lists them all. The PR as first written joined several IRIs into one value, which is not an IRI.
+- **Not done:** an MCP tool for grants; token expiry and "acting for" delegation (separate changes).
+
+### 2026-12-03 (portals belong to a holon)
+
+- **The portal routes and MCP tools take an optional `holon`** (`list_portals`, `register_portal`,
+  `set_portal_status`, `delete_portal`, `traverse_portal`; `GET /portal/{id}` too). Without it nothing changes.
+  With it the registry is the holon's merged view of its own `reactor` graphs, those it references and the
+  dataset's `portals`; each entry says which graph it came from (`registry`) and whether the holon owns it
+  (`owned`).
+- **A holon's portal governs its position property for fluents written through that holon.** `update_fluent` and
+  `update_fluents` with `holon` now check the holon's portals as well as the dataset's, so a portal registered in
+  a holon cannot be bypassed by a direct write. A dataset-wide write of the same fluent IRI is unchanged.
+- **Crossing through a holon** finds the portal in the merged registry (an inherited one works), reads and moves
+  the traveller's position in the holon's own fluent graphs, and runs the lock and effect, resolved through the
+  holon's named queries, over the holon's scope (Fuseki only).
+- **Register, status and delete:** registration writes into the holon's first own reactor graph under
+  `{holon}:portal:{id}` (409 `no_registry_graph` if it owns none) and replaces an id the holon already has;
+  `boundary_shapes` must lie in the holon's scope (400 `graph_outside_holon`); status and delete act only on an
+  own graph (409 `not_own_registry`).
+- **Not done:** pipelines per holon are deferred and stay dataset-wide.
+
+### 2026-12-03 (triggers belong to a holon, and sweeps visit holons)
+
+- **The trigger routes and MCP tools take an optional `holon`** (`list_named_triggers`, `get_named_trigger`,
+  `evaluate_named_trigger`, `reload_named_triggers`, `register_named_trigger`, `set_named_trigger_status`,
+  `delete_named_trigger`). Without it nothing changes. With it the registry is the holon's merged view of its
+  own `reactor` graphs, those it references and the dataset's `named-triggers`; each entry says which graph it
+  came from and whether it fires for this holon (`firesHere`).
+- **A holon's triggers fire only from graphs it owns.** An inherited trigger fires for its owner, so the
+  firing ledger stays unambiguous. The condition and rule resolve through the holon's merged registries and run
+  over the holon's scope (Fuseki only); a rule must write into an active graph the holon owns (400
+  `target_outside_holon`; at firing, a failed firing that runs nothing). Only rule actions are supported in a
+  holon (400 `holon_action_unsupported`); agent and fluent actions stay dataset-level.
+- **Register, status and delete:** registration writes into the holon's first own reactor graph under
+  `{holon}:trigger:{id}` (409 `no_registry_graph` if it owns none) and replaces an id the holon already has;
+  status and delete act only on an own graph (409 `not_own_registry`). The firing definer must also still be
+  able to read the holon's whole scope.
+- **Sweeps and hooks visit holons.** After a write the dataset's triggers run as before, then each holon with a
+  reactor graph whose scope reaches the graphs written (all of them when unknown); the fluent hook and the
+  scheduler's temporal sweep visit every holon with triggers. A dataset with no catalog is unchanged.
+- **Next:** portals (6d).
+
+### 2026-12-03 (named rules can be found and run per holon)
+
+- **The rule routes and MCP tools take an optional `holon`** (`list_named_rules`, `get_named_rule`,
+  `run_named_rule`, `run_all_named_rules`, `reload_named_rules`). Without it nothing changes. With it the
+  registry is the holon's: the rules in the `reactor` graphs it owns, then those it references, then the
+  dataset's `named-rules`. A holon's rules and triggers share its reactor graphs. First definition of an id
+  wins and shadowed ones are reported as warnings.
+- **A holon run reads through the holon's graphs and writes only into its own:** the rule's CONSTRUCT runs
+  against the holon's scope (Fuseki only), and a target that is not an active graph the holon owns, whether
+  the rule's own or a `target_graph` override, is refused with 400 `target_outside_holon`. In `run-all` such a
+  rule is reported in `errors` and the others run. A dataset rule seen through a holon therefore cannot be run
+  from it.
+- **Read gate:** as for named queries, a registry read that reaches a restricted holon's graph is a 403 unless
+  the caller may read it.
+- **Next:** triggers and trigger sweeps (6c), then portals and pipelines (6d).
+
+### 2026-12-03 (named queries can be registered, found and run per holon)
+
+- **Every named-query route and MCP tool takes an optional `holon`** (IRI or slug). Without it nothing
+  changes. With it the registry is the holon's: the `named-query` graphs it owns first, then those it
+  references, then the dataset registry. An id found in more than one keeps the first, and each shadowed
+  definition is reported as a warning. List entries say which graph they came from.
+- **`run_named_query` with a `holon`** runs a read against that holon alone, its own graphs and the ones it
+  references (Fuseki only, as for scoped queries). `graph` must be one of them; a query's own `targetGraph`
+  is used only when it lies inside the scope. An update names its own graphs, so `holon` only chooses where
+  it is found.
+- **`register_named_query` with a `holon`** writes into the holon's first own `named-query` graph under
+  `{holon}:query:{id}` (an id it already registers is overwritten where it lives). A holon with no such
+  graph gets a 409 telling you to add one with `add_holon_graph`. **`delete_named_query` with a `holon`**
+  removes only from a graph the holon owns; an inherited or dataset query is refused (409) rather than
+  deleted from under its owner.
+- **Read gate:** a registry read reaches its graphs, so a caller who may not read a restricted holon (or one
+  it references) gets a 403, checked on every request and not once per cached load.
+- **Not yet:** rules, triggers, portals and pipelines are still dataset-wide (Phases 6b and 6c); read
+  named-query bodies are still not gated at registration; the unscoped `run` is unchanged.
+
+### 2026-12-02 (an existing dataset can be adopted as a catalogued holon)
+
+- **`POST /catalog/adopt`** (administrators; MCP `adopt_catalog_holon`) catalogues a holon over graphs
+  the dataset already has, in one write, with no data moved. With only a `slug` the holon owns the
+  dataset's own scene, events, shape, named-query and trigger graphs (`event` and `fluent` share the
+  events graph, as they do today). `roles` narrows that, `graphs` replaces or adds graphs for a role,
+  and `restricted` adopts read-gated.
+- **Why:** an adopted dataset can have queries scoped to it, reads restricted, an export of its own
+  graphs, and subordinate holons pulled out of it with `extract`.
+- **Refused:** a graph another holon owns (409, names the owner) and a bridge system graph (400: the
+  registries, holons, catalog, ontology, taxonomy and audit graphs).
+- **Not yet, and one thing to know:** a fluent declared only in the dataset holons graph cannot be
+  written through the adopted holon, because that graph is a system graph no holon may own; copy the
+  declaration into an adopted scene graph first. Legacy writes are unchanged. Existing subjects are
+  not made parts of the adopted holon, and there is no un-adopt.
+
+### 2026-12-02 (a subordinate holon can be extracted from a catalogued one)
+
+- **`POST /catalog/holon/{id}/extract`** (administrators; MCP `extract_catalog_holon`) takes a
+  `slug`, a list of `subjects` and optionally a `label`, `roles` and `inherit_references`. Every
+  triple with one of those subjects moves from the parent's own scene graphs into the new holon's
+  first scene graph, and the fluent ledger entries of any of them move into the new holon's fluent
+  graph. Subject IRIs do not change.
+- **It is one update.** The catalog entry, the move and the links are a single SPARQL Update, so a
+  failure leaves the parent as it was. The new holon is `isPartOf` the parent and each moved subject
+  `isPartOf` the new holon; the parent now lists the child as a neighbour. The new holon inherits the
+  parent's read restriction and, by default, its references.
+- **Refused:** a subject the parent does not describe (404), a blank-node object in a moved triple
+  (409, nothing moves), ledger entries with no fluent graph to go to (409), a taken slug (409), a
+  catalogued holon as a subject (400).
+- **Not done:** event, shape, named-query and reactor graphs and transactions stay with the parent;
+  fluent triggers do not fire; lifecycle is not consulted; no portal is left behind; there is no
+  undo. Jena applying the update as one transaction is assumed, not run live.
+
+### 2026-12-02 (queries, reads and exports can be scoped to one holon)
+
+- **`/sparql/select` and `/sparql/construct` take `holon`** (and so do the `sparql_select` and
+  `sparql_construct` MCP tools). The query runs against that holon's own graphs and the graphs it
+  references and nothing else: a query naming no graph reads their merge, and naming any other graph
+  matches nothing. The bridge sends the set as SPARQL Protocol parameters (`default-graph-uri`,
+  `named-graph-uri`) rather than rewriting the query. An unknown holon is a 404; a store that cannot
+  take those parameters (Fluree) is refused instead of run dataset-wide.
+- **A holon can be restricted.** `POST /catalog/holon/{id}/read-access` (administrators; MCP
+  `set_holon_read_access`, or `restricted` when creating) limits reads of its graphs to
+  administrators, people the holon names with `holon:grantsRead`, and holders of a read delegation
+  naming the graph. It applies to `/sparql`, `GET /graph`, `GET /holon`, projections and portals, and a
+  holon that references a restricted holon's graph does not open it. The default is open, so nothing
+  that was readable changes.
+- **`POST /admin/dataset/export` and `export_dataset` take `holon`**: only the graphs the holon owns,
+  with its slug, graphs and references in the manifest. Holon and whole-dataset exports are retained
+  separately.
+- **Not yet:** importing a holon export, gating the graphs a read named query reads (named queries run
+  under the definer's rights), and a live-Fuseki run of the scoped-query behaviour
+  (`tests/test_holon_scope_live.py` is there, skipped without `HOLONBRIDGE_TEST_FUSEKI_URL`).
+
+### 2026-12-02 (a catalogued holon takes fluent writes and its own shapes)
+
+- **Fluent updates can target a catalogued holon.** `POST /fluent/update`, `/fluent/transaction`,
+  `GET /fluent/{id}/prior` and the `update_fluent`, `update_fluents` and `get_prior_fluent_value`
+  MCP tools take an optional `holon` (IRI or slug). The ledger entry goes into the holon's first
+  active `fluent` graph and the current value into its first active `scene` graph; nothing is
+  written to the dataset-wide events or scene graphs. The operation mode is read from the holon's
+  own, referenced and dataset ontology graphs. A holon that is not catalogued is a 404, one with no
+  active fluent graph is a 409, and a write is never redirected. The caller needs write access to
+  the holon's two graphs (or a holon-level grant) plus `sequences`. Without `holon` nothing changes,
+  pinned by a golden file.
+- **A value held outside the write graph is refused** instead of leaving two current values.
+- **Writes into a holon's graphs are validated against merged shapes**: its own and referenced
+  shape graphs plus the dataset shapes graph, so the bundled identity, delegation and fluent shapes
+  still apply. An unparseable shapes graph refuses the write rather than validating against fewer.
+- **Portals still govern a catalogued fluent**; the declaration is read from the holon's graphs.
+- **Not yet:** a holon-scoped write lock (writes still serialise on the dataset lock), lifecycle
+  changes for a catalogued holon (lifecycle is dataset-wide, so a catalogued holon is always
+  effectively Active), holon-aware shape resolution in the scheduler, and the optional
+  `split-fluents` migration.
+
+### 2026-12-02 (a catalogued holon is read from its own graphs)
+
+- **`GET /holon` and `get_holon` read a catalogued holon from its own and referenced graphs.** The
+  holon's scene graphs (own first, then referenced) replace the dataset-wide holons and scene
+  graphs as ground truth; persona overlays still sit above them. A holon whose content spans
+  several scene graphs reads as their union, and what it inherits through a reference is
+  overridden by its own value for the same predicate. As-of reads take fluent history from the
+  holon's `fluent` graphs, the list-mode guard and boundary shapes use its graphs, and the
+  frontmatter reports them under `catalog`. A holon with no catalog entry reads exactly as
+  before.
+- **`GET /graphs` marks graphs a holon owns** with `holon`, `holonRole` and `graphStatus`.
+- **Not yet:** children held in other holons' graphs are not listed as neighbours, and lifecycle
+  is dataset-wide, so lifecycle changes cannot be applied to a catalogued holon. (Writes now
+  validate against merged shapes; see the Phase 4 entry above.)
+
+### 2026-12-02 (any caller could read every graph through Jena's union graph name)
+
+- **`GRAPH <urn:x-arq:UnionGraph>` is no longer cleared for ordinary callers.** Jena names the
+  union of all named graphs `urn:x-arq:UnionGraph`, and a query through it reads every graph in the
+  dataset. The per-graph read check saw that name as an ordinary IRI belonging to no persona, which
+  it treats as always-readable ground truth, so any identified caller could read other people's
+  private persona graphs, the audit graph and every holon's graphs. Any `urn:x-arq:` graph reference
+  is now treated like `GRAPH ?g`: administrators may still read through it, everyone else is refused,
+  and updates through it are refused to everyone. This covers `GRAPH`, `FROM`, `FROM NAMED`, `WITH`,
+  the update verbs, the RDF 1.2 fallback scan and `GET /graph`. No live dataset has a union default
+  graph, so a query naming no graph was never affected. Found while checking the holon catalog's
+  Phase 0 assumptions. `/graph-op` and the Fluree lane were not checked separately.
+  [PR #117](https://github.com/kurtcagle/holon-bridge-python/pull/117)
+
+### 2026-12-02 (catalogued holons can be created, changed and written to)
+
+- **`/catalog` routes and MCP tools create and manage catalogued holons.** `POST /catalog/holon`
+  (`create_catalog_holon`) mints `urn:holon:{slug}-{uuid}` and declares its graphs in one
+  atomic write; `GET /catalog/holons` and `GET /catalog/holon/{id}` (`list_catalog_holons`,
+  `get_catalog_holon`) show each holon's graphs, references and read scope; graphs and references
+  are added, retired and removed through further routes (`add_holon_graph`, `retire_holon_graph`,
+  `add_holon_reference`, `remove_holon_reference`). Reads are open to any identified caller;
+  every change is administrator-only and audited. Nothing is stored for a graph until it is
+  first written to.
+- **`POST /holon` can write into a catalogued holon.** `holon` (IRI or slug) plus `role` lands the
+  DataBook in the holon's first active graph for that role; a named graph must belong to the holon.
+  A write that cannot be placed in the holon is refused, never redirected to a dataset-wide graph.
+  Without `holon` nothing changes, and writes still validate against the dataset's shapes graph.
+- **A grant on a holon covers every graph it owns.** `holon:grantsWrite` / `holon:grantsReplace` on a
+  catalogued holon allow writes and replaces on its graphs, including ones added later. Write still
+  implies no replace, and the catalog graph itself stays administrator-only whatever grants exist.
+  Plan and what moved to a later phase: `docs/architecture/holon-catalog-plan.databook.md`.
+  [PR #115](https://github.com/kurtcagle/holon-bridge-python/pull/115)
+
+### 2026-12-02 (a dataset can carry a holon catalog)
+
+- **A new `catalog` graph declares catalogued holons and the graphs each one owns.** A holon can
+  own any number of top-level named graphs per role (shape, scene, event, fluent, named-query,
+  reactor) and can reference graphs it does not own through explicit, ordered edges, so
+  inheritance is declared rather than implied. Holon IRIs are `urn:holon:{slug}-{uuid4}`; graph
+  IRIs are `{holon}:g:{role}:{n}` with no dataset or bank segment, and ownership is read from the
+  catalog, never parsed from an IRI. This is the foundation only: nothing routes through it yet.
+  A dataset with no catalog resolves to an implicit root holon on today's dataset-wide graphs, so
+  behaviour is unchanged. The catalog graph is writable only by administrators. New datasets get
+  `shapes/catalog.ttl`, which targets `holon:CatalogEntry` so it never touches an ordinary
+  `holon:Holon`. Design and phases: `docs/architecture/holon-catalog-plan.databook.md`.
+  [PR #114](https://github.com/kurtcagle/holon-bridge-python/pull/114)
+
+### 2026-11-17 (focus: which avatar you read as, and where it is)
+
+- **`list_avatars`, `get_focus` and `set_focus` MCP tools, over `GET/POST /focus` and
+  `GET /focus/avatars`.** A focus is an avatar plus an optional time; the place is read from
+  the avatar's own focus fluents, not stored. What can take a focus is declared in the graph
+  (`holon:Avatar`, `holon:FocusProperty`, `holon:focusWithin`, `holon:defaultAvatar`). The
+  avatar is the explicit argument, else the caller's saved one, else the dataset's default,
+  and the bridge refuses rather than guess when there is none or when two defaults are
+  declared. The time is explicit, else saved, else now, read at each call. A saved focus is
+  per person and dataset (`FocusStore`, `HOLONBRIDGE_FOCUS_STATE_FILE`), is resolved before
+  it is saved, writes nothing to any graph and needs no write grant. An Inactive avatar is
+  allowed, a Tombstoned one refused, a succeeded one followed to its successor. Not done:
+  `get_holon` does not follow the focus yet. See
+  `docs/architecture/holon-focus.databook.md`.
 
 ### 2026-11-17 (an ingested DataBook leaves a receipt the graph can react to)
 
@@ -918,6 +1165,90 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-03-e a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Per-fluent write grants, dataset-wide or for one holon" ;
+    dcterms:description "A holon:FluentGrant (grantee, exact fluents via holon:coversFluent or IRI prefixes of at least eight characters via holon:coversFluentPrefix, optional holon:validUntil, revocable with holon:revokedAt) lets a person write named fluents through POST /fluent/update and /fluent/update-many without the three graph grants, when a live grant covers every fluent in the request; it gives no graph write. POST /fluent-grant, POST /fluent-grant/revoke and GET /fluent-grant are admin only and checked against the real caller. A grant carries an optional holon:inHolon (the holon's catalog IRI; POST /fluent-grant takes holon as slug or IRI, 404 unknown_holon): a write through a holon is covered only by a grant for that holon, a dataset-wide write only by a dataset-wide grant, and a record naming more than one holon covers nothing. The audit record names the grant in authorisedBy (the first for a batch) and all of them in authorisedReason. Not done: an MCP tool for grants, token expiry, acting-for delegation." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/110> .
+
+hb:release-2026-12-03-d a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Portals belong to a holon" ;
+    dcterms:description "GET /portals, GET /portal/{id}, POST /portal, POST /portal/{id}/status, DELETE /portal/{id}, POST /portal/{id}/traverse and the matching MCP tools take an optional holon. portal.load_holon_portals merges a holon's reactor graphs, those it references and the dataset's portals graph (first definition wins, shadow warnings) and Portal.registry records the source graph; list and get entries gain registry and owned when a holon is named. portal.portal_registry_graphs gives the graphs whose portals govern a write made through a holon, and governing_portals takes them (portal_graphs) beside the fluent's declaration graphs (state_graphs), so POST /fluent/update and /fluent/updates with holon refuse a holon-governed position property (409 portal_governed) and a dataset portal still governs a holon's fluents; a dataset-wide write of the same fluent IRI is unchanged. traverse takes graphs, queries and scope: the position fluent is read from the holon's scene graphs, its current value and the transaction use the holon's FluentGraphs (409 no_graph_for_role when it has no fluent graph), the lock and effect resolve through the holon's merged named-query registry and run over its scope (Fuseki only, 400 holon_scope_unsupported otherwise), and the caller needs the write grants of POST /fluent/update with holon plus read access across the scope. Register writes into the holon's first own reactor graph under {holon}:portal:{id}, replacing an id the holon already has (even one authored under another IRI) and shadowing an inherited one, 409 no_registry_graph when it owns none, 400 graph_outside_holon for boundary_shapes outside the scope; status and delete act only on an own graph (409 not_own_registry). Without a holon every route behaves as before. Known limits: pipelines are deferred and stay dataset-wide, lifecycle write_block and resolve_successor and trigger fluent actions still check the dataset's portals, the portal_governed message can name a portal id from a referenced graph the caller may not read, and nothing was run against a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
+hb:release-2026-12-03-c a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Triggers belong to a holon, and sweeps visit holons" ;
+    dcterms:description "GET /named-triggers, GET /named-trigger/{id}, POST /named-trigger/{id}/evaluate, POST /named-trigger, POST /named-trigger/{id}/status, DELETE /named-trigger/{id}, POST /named-triggers/reload and the matching MCP tools take an optional holon. triggers.load_holon_named_triggers merges a holon's reactor graphs, those it references and the dataset's named-triggers (first definition wins, shadow warnings), and Trigger.registry records the source graph. evaluate_triggers(holon=...) loads only triggers in graphs the holon owns, so an inherited trigger fires for its owner and the ledger keyed by trigger node and focus stays unambiguous; the condition and rule resolve through the holon's merged named-query and rule registries and run against its scope (client.select and construct dataset parameters, execute_named_rule scope; Fuseki only); a rule must write into an active graph the holon owns, otherwise the firing fails (target_outside_holon) before the condition runs; agent and fluent actions are refused in a holon (holon_action_unsupported); the definer's re-check also requires read access to every graph in the scope. Register writes into the holon's first own reactor graph under {holon}:trigger:{id}, replacing an id the holon already has (even one authored under another IRI), 409 no_registry_graph when it owns none; status and delete act only on an own graph (409 not_own_registry); register, status and evaluate refuse a rule aimed outside the holon (400 target_outside_holon) and non-rule actions (400 holon_action_unsupported). triggers.holons_with_reactors and evaluate_all run the dataset's triggers as before and then each holon that owns a reactor graph; trigger_hook.after_write narrows holons to those whose scope reaches a written graph (all when unknown), fluent.py and the scheduler's trigger-sweep visit every holon with triggers, one holon's failure is logged and does not stop the others, and what a write touched is worked out once. A dataset with no catalog evaluates exactly as before. Known limits: agent and fluent actions, candidate approval targets and the ledger stay dataset-level, a holon whose triggers read the dataset's graphs through a reference to them cannot see unreferenced graphs, portals and pipelines are still dataset-wide, and nothing was run against a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
+hb:release-2026-12-03-b a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Named rules can be found and run per holon" ;
+    dcterms:description "GET /named-rules, GET /named-rule/{id}, POST /named-rule/{id}/run, POST /named-rules/run, POST /named-rules/reload and the matching MCP tools take an optional holon. holon_registry.registry_view(role='reactor', dataset_graph=named-rules) gives the sources (own reactor graphs, referenced reactor graphs, the dataset rule graph); named_rules.load_holon_named_rules merges them with first-definition-wins, shadow warnings and the declared order, and NamedRule.registry records the source graph. A holon run reads through the holon's scope (execute_named_rule takes scope, the dataset parameters for its CONSTRUCT; Fuseki only) and writes only into an active graph the holon owns: 400 target_outside_holon, also for a dry run and a target_graph override; run-all reports such rules in errors and runs the rest. The read gate runs on every request over every source graph. The shared route checks moved to routes/holon_scope.py (holon_view, scope_dataset), now used by named queries as well. Without a holon every route behaves as before. Known limits: rules have no register or delete route so there is no per-holon write side; triggers (which name rules and condition queries by id) and sweeps, portals and pipelines are still dataset-wide; an unscoped run is unchanged. Tested on rdflib with a scoped-dataset stand-in, not a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
+hb:release-2026-12-03-a a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Named queries can be registered, found and run per holon" ;
+    dcterms:description "GET /named-queries, GET /named-query/{id}, /schema, POST /named-query/{id}/run, POST /named-queries/reload, POST /named-query, DELETE /named-query/{id} and the matching MCP tools take an optional holon. holon_registry.registry_view gives a holon's registry sources for a role: its own active graphs, then graphs it references for that role, then the dataset graph; named_queries.load_holon_named_queries merges them, the first definition of an id winning and each shadowed one reported as a warning, and NamedQuery.registry records the source graph. The cache keys a holon view by holon and a digest of its sources, and RegistryCache.invalidate(kind) now also drops that kind's per-holon family. acl.holon_read_gate runs over every source graph on every request. A holon run scopes reads with the Phase 5 dataset parameters (400 graph_outside_holon for a graph outside the scope, 400 holon_scope_unsupported off Fuseki, 403 for a restricted graph in the scope); an update is not scoped. Register writes into the holon's first own named-query graph under {holon}:query:{id}, overwriting in the graph where the holon already has the id (409 no_registry_graph when it owns none); delete removes only from an owned graph (409 not_own_registry otherwise) and keeps the dataset registry's permission-before-existence order. Without a holon every route behaves as before. Known limits: rules, triggers, portals and pipelines stay dataset-wide, registration into a holon needs the catalog to have declared a named-query graph (administrators), an unscoped run is not read-gated. Tested on rdflib with a scoped-dataset stand-in, not a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
+hb:release-2026-12-02-h a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "An existing dataset can be adopted as a catalogued holon" ;
+    dcterms:description "POST /catalog/adopt and MCP adopt_catalog_holon (administrators only) call holon_catalog.adopt_entry, which writes one catalog entry over graphs that already exist in a single INSERT DATA (entry_insert now takes explicit graph IRIs). With no graphs the holon owns the dataset's scene, events (for event and fluent), shacl, named-queries and named-triggers graphs, the implicit root made explicit under a minted urn:holon:{slug}-{uuid}; roles narrows this (scene required), graphs replaces or adds a role's graphs, restricted adopts with holon:readAccess holon:Restricted. Refused: a graph another holon owns (409 graph_owned), a bridge system graph (400 system_graph: holons, catalog, ontology, taxonomy, registries and the audit graphs), an unusable IRI, more than 50 graphs, a taken slug. Adopt then extract is the migration path from a dataset-wide layout. Known limits: a fluent declared only in the dataset holons graph is not writable through the adopted holon until its declaration is copied into an adopted scene graph (pinned by a test; legacy writes unchanged), existing subjects are not made parts of the adopted holon, no un-adopt. Tested on rdflib with a non-union default graph, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
+hb:release-2026-12-02-g a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "A subordinate holon can be extracted from a catalogued one" ;
+    dcterms:description "POST /catalog/holon/{id}/extract and MCP extract_catalog_holon (administrators only) call holon_extract.extract, which under the write lock builds one SPARQL Update: hc.entry_insert (the pure half of create_entry) writes the new catalog entry, a DELETE/INSERT moves every triple whose subject is in the set from the parent's own scene graphs to the new holon's first scene graph, a second moves hevt:forFluent ledger entries of moved fluents from the parent's own fluent graphs to the new holon's first fluent graph, and INSERT DATA adds C holon:isPartOf P to a scene graph of each and s holon:isPartOf C for each subject. Subjects keep their IRIs; the new holon inherits holon:readAccess and, unless inherit_references is false, the parent's references. Refused before writing: unknown parent (404), taken slug, no or too many subjects (limit 500), unsafe IRI, a catalogued holon as subject, a subject not described in the parent's own scene graphs (404), a blank-node object (409), ledger entries with no fluent role on the new holon (409). Known limits: event, shape, named-query, reactor graphs and hevt:Transaction records stay with the parent, fluent triggers do not fire, lifecycle is not consulted, no portal is left behind, no undo, and Jena applying a multi-operation update as one transaction is assumed, not verified live. Tested on rdflib with a non-union default graph." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
+hb:release-2026-12-02-f a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "Queries, reads and exports can be scoped to one catalogued holon" ;
+    dcterms:description "POST /sparql/select, /sparql/construct and the matching MCP tools take holon: HolonGraphs.scope_graphs (own active graphs in every role, then references) is sent as SPARQL Protocol dataset parameters, default-graph-uri and named-graph-uri once per graph via fuseki.dataset_params, so a query naming no graph reads their merge, GRAPH over any other graph matches nothing and the protocol dataset replaces FROM and FROM NAMED. A graph given with holon must be in scope; an unknown holon is a 404; a store that cannot take the parameters is refused (400 holon_scope_unsupported). A catalog entry may carry holon:readAccess holon:Restricted (POST /catalog/holon/{id}/read-access, restricted on create, MCP set_holon_read_access); acl.holon_read_gate then refuses reads of that holon's graphs unless the caller is an administrator, is named by the holon's holon:grantsRead, or holds a read delegation naming the graph. It runs in authorize_query for named graphs and for a scoped query's scope graphs, and in GET /holon; a reference into a restricted holon does not open it; ownership and the flag are read fresh from the catalog graph. POST /admin/dataset/export and export_dataset take holon: only the graphs the holon owns, with holon metadata in the manifest, retained separately from whole-dataset exports. The default is open, so nothing readable before is gated. Known limits: no import, read named queries are definer's rights and are not gated at registration, restriction covers content not existence and has no per-role setting, Fuseki only, and the protocol behaviour was not run against a live Fuseki (tests/test_holon_scope_live.py is skipped without HOLONBRIDGE_TEST_FUSEKI_URL)." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
+hb:release-2026-12-02-e a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "A catalogued holon takes fluent writes and is validated against its own shapes" ;
+    dcterms:description "fluent.FluentGraphs names the graphs one fluent write touches: ledger (first active own fluent graph), scene (first active own scene graph), state and history (the scene and fluent read scopes), ontology and shapes. update_fluent, update_fluents, prior_value, POST /fluent/update, /fluent/transaction, GET /fluent/{id}/prior and the matching MCP tools take an optional holon; the ACL check covers ledger, scene and sequences. A holon with no active fluent graph is refused (409) and a write is never redirected to a dataset-wide graph; ensure_scene_home refuses a write when the current value sits in another scene graph. shacl.load_shapes merges several shape graphs and fails closed on an unparseable one; ingest.default_shapes_for resolves a holon-owned target to its own and referenced shapes plus the dataset shapes graph. portal.governing_portals reads the fluent declaration from the holon's graphs, since otherwise a portal would not govern a catalogued fluent. Without a holon every query is unchanged, pinned by a golden file. Known limits: writes still take the dataset lock, lifecycle is dataset-wide and cannot be applied to a catalogued holon, a value in a retired scene graph is not detected, merged shapes union same-IRI constraints, no split-fluents route, scheduler shape resolution and structural_freeze not changed. Tested on rdflib and stubs with pyshacl for gated cases, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
+hb:release-2026-12-02-d a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "A catalogued holon is read from its own and referenced graphs" ;
+    dcterms:description "persona_scope.resolve_scope_graphs takes an optional catalogued holon and replaces only the ground-truth tier with the holon's scene graphs: own graphs share one rank (their union), each referenced graph takes its own lower rank in reference order, and persona tiers stay above. ScopedGraph gains source (own, referenced or None). holon.py as_of_query, _list_mode_fluents and _boundary_shapes take a ReadGraphs built from the catalog and emit VALUES ?g GRAPH ?g blocks via rdfutil.in_graphs, which refuses an unsafe IRI; fluent history is read through the fluent role, predicate discovery reads referenced ontology graphs plus the dataset ontology, and boundary shapes read own and referenced shape graphs plus the dataset shapes graph. get_holon frontmatter gains a catalog block and a graph.graphs list; graph.named_graph and scene_graph stay, set to the holon's first own scene graph. GET /holon resolves the IRI through the catalog (a slug works); GET /graphs annotates owned graphs. A holon with no catalog entry and the implicit root emit byte-identical queries, pinned by a golden file captured before the change. Known limits: inbound neighbours held in other holons' graphs are not listed, references are not transitive, a predicate chain must sit in one ontology graph, lifecycle is dataset-wide and cannot be applied to a catalogued holon, as-of is ground truth only. Tested on rdflib with a non-union default graph, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
+
+hb:release-2026-12-02-c a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "Reads through Jena's union graph name are no longer cleared for ordinary callers" ;
+    dcterms:description "GRAPH <urn:x-arq:UnionGraph> reads every named graph in a Jena dataset. acl.authorize_query saw that name as an IRI belonging to no persona and cleared it as always-readable ground truth, so any identified caller could read other people's private graphs, the audit graph and every holon's graphs. Any urn:x-arq: graph reference (matched by prefix, case-insensitively) is now a dynamic reference like GRAPH ?g: administrators may still read through it, everyone else is refused, and updates through it are refused to everyone, admins included. Covers GRAPH, FROM, FROM NAMED, WITH, INSERT/DELETE/DROP/CLEAR, the RDF 1.2 textual fallback, and GET /graph, which uses the same check. Confirmed on a live Fuseki as an admin (store behaviour) and on the real ACL function with a stub; the live bridge was not attacked as a non-admin. No live dataset has a union default graph, so queries naming no graph were never affected. /graph-op and the Fluree lane were not checked separately, and Fluree may have reserved graph names of its own." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/117> .
+
+hb:release-2026-12-02-b a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "Catalogued holons can be created, managed and written to, with holon-level grants" ;
+    dcterms:description "New /catalog routes and MCP tools (create_catalog_holon, list_catalog_holons, get_catalog_holon, add_holon_graph, retire_holon_graph, add_holon_reference, remove_holon_reference). Reads are open to any identified caller; every change goes through check_write on the catalog graph, so it is administrator-only, and is audited as a mutation of that graph. POST /holon and create_holon accept holon and role: role picks the holon's first active graph for that role and takes precedence over the DataBook's graph.named_graph; a named graph must be one the holon owns; an uncatalogued holon is a 404; a write that cannot be placed in the holon (no active graph for the role, retired graph, other holon's graph, role mismatch) is refused and never redirected to a dataset-wide graph. check_write and check_replace accept a holon-level holon:grantsWrite or holon:grantsReplace when a catalogued holon owns the target; ownership is read from the catalog graph on every call, not the cached snapshot. A holon-level grant covers graphs added later; grantsWrite still implies no replace; the catalog graph stays administrator-only whatever grants exist. Not in this change: default shapes graph resolution through the owner and a holon-scoped write lock (both move to Phase 4; writes into a catalogued holon still validate against the dataset shapes graph), and a route to manage holon-level grants. Tested on stubs and rdflib, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/115> .
+
+hb:release-2026-12-02-a a hb:ReleaseNote ;
+    dcterms:date "2026-12-02"^^xsd:date ;
+    rdfs:label "A dataset can carry a holon catalog: per-holon graph sets with explicit inheritance" ;
+    dcterms:description "New graph role catalog (urn:{dataset}:catalog) declares holon:CatalogEntry resources, each owning any number of graphs per role (shape, scene, event, fluent, named-query, reactor) via holon:hasShapeGraph and its siblings, plus ordered holon:references edges to graphs it does not own. Conn.holon_graph mints urn:holon:{slug}-{uuid}:g:{role}:{n}, with no dataset or bank segment; ordinals are never reused and ownership is never parsed from an IRI. holon_catalog.py loads the catalog through RegistryCache and offers resolve, owner_of, list_holons, create_entry (one SPARQL Update), add_graph, retire_graph, add_reference and remove_reference under the write lock; graphs are declared eagerly and materialised lazily. A dataset with no catalog resolves to an implicit root holon on the dataset-wide graphs, with fluent sharing the events graph. shapes/catalog.ttl is bundled into new datasets and targets holon:CatalogEntry, not holon:Holon. The catalog graph is writable only by administrators; an explicit grantsWrite or grantsReplace does not open it. Nothing else calls the catalog yet; routes, MCP tools, holon-level grants and the read path are later phases. Slug uniqueness and reference cycles are enforced in Python, not SHACL. Tested on stubs and rdflib, not a live Jena." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/114> .
+
+hb:release-2026-11-17-f a hb:ReleaseNote ;
+    dcterms:date "2026-11-17"^^xsd:date ;
+    rdfs:label "Focus: list_avatars, get_focus and set_focus" ;
+    dcterms:description "A focus is an avatar (typed holon:Avatar) plus an optional time; the place is read from the avatar's focus fluents (properties typed holon:FocusProperty, nested by holon:focusWithin), from the scene graph for now and from the ledger, as holon.as_of_query reads it, for a past time. Avatar precedence is explicit, then saved, then the dataset's holon:defaultAvatar; none, or two different defaults, is refused. Saved per person and dataset in FocusStore, written through to a JSON file; setting a focus writes no graph and needs no write grant, and is resolved before it is saved. Inactive avatars allowed, Tombstoned refused, succeeded avatars followed. Tested against rdflib's SPARQL engine, not Jena. Vocabulary is in the holon: namespace and not ratified. get_holon does not follow the focus yet." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pulls> .
 
 hb:release-2026-11-17-e a hb:ReleaseNote ;
     dcterms:date "2026-11-17"^^xsd:date ;

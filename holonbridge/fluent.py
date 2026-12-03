@@ -164,6 +164,8 @@ from . import fluree_shacl
 from . import shacl as shacl_mod
 from .conn import Conn
 from .fuseki import FusekiClient
+from .holon_catalog import CatalogError, HolonGraphs, merge_unique, pick_write_graph
+from .rdfutil import graph_clause
 from .turtle import escape_literal
 
 log = logging.getLogger("holonbridge.fluent")
@@ -176,6 +178,119 @@ XSD_INTEGER = "http://www.w3.org/2001/XMLSchema#integer"
 XSD_BOOLEAN = "http://www.w3.org/2001/XMLSchema#boolean"
 XSD_DATE = "http://www.w3.org/2001/XMLSchema#date"
 XSD_DATETIME = "http://www.w3.org/2001/XMLSchema#dateTime"
+
+
+@dataclass(frozen=True)
+class FluentGraphs:
+    """The graphs one fluent write reads and writes.
+
+    ``legacy`` is the dataset-wide set every fluent used before the holon catalog
+    existed, and is what every function here uses when it is given none.
+    ``for_holon`` is a catalogued holon's set (CHANGED 2026-12-02, catalog Phase 4).
+
+    * ``ledger``: where new ``hevt:StateAssertion`` entries are appended and
+      confirmed. For a holon, its first active own ``fluent`` graph (D8: fluent
+      history is addressed through the ``fluent`` role, never through ``events``).
+    * ``scene``: where the current value lives and is compare-and-set. For a holon,
+      its first active own ``scene`` graph.
+    * ``state``: where a fluent's declaration and its holder's links are read: the
+      dataset holons graph, or the holon's own then referenced scene graphs.
+    * ``history``: the graphs assertions are read back from: the events graph, or
+      the holon's own then referenced ``fluent`` graphs. Reading is wider than
+      writing so history survives a holon gaining a newer fluent graph.
+    * ``ontology``: where a fluent property's operation mode is declared.
+    * ``shapes``: the shapes a transition is validated against.
+
+    A fluent's current value is looked for only in ``scene``. :func:`ensure_scene_home`
+    refuses a write when it is held in another graph, instead of writing a second one.
+    """
+
+    ledger: str
+    scene: str
+    state: tuple[str, ...]
+    history: tuple[str, ...]
+    ontology: tuple[str, ...]
+    shapes: tuple[str, ...]
+    holon: str | None = None
+
+    @classmethod
+    def legacy(cls, conn: Conn) -> "FluentGraphs":
+        return cls(
+            ledger=conn.graph("events"),
+            scene=conn.scene_graph,
+            state=(conn.holons_graph,),
+            history=(conn.graph("events"),),
+            ontology=(conn.ontology_graph,),
+            shapes=(conn.shapes_graph,),
+        )
+
+    @classmethod
+    def for_holon(cls, conn: Conn, entry: HolonGraphs) -> "FluentGraphs":
+        """Raises :class:`CatalogError` if the holon has no active ``fluent`` or
+        ``scene`` graph to write to. Never falls back to a dataset-wide graph."""
+        if entry.implicit:
+            return cls.legacy(conn)
+        return cls(
+            ledger=pick_write_graph(entry, role="fluent"),
+            scene=pick_write_graph(entry, role="scene"),
+            state=tuple(e.iri for e in entry.read_scope("scene")),
+            history=tuple(e.iri for e in entry.read_scope("fluent")),
+            ontology=merge_unique(
+                (e.iri for e in entry.read_scope("ontology")), [conn.ontology_graph]
+            ),
+            shapes=merge_unique((e.iri for e in entry.read_scope("shape")), [conn.shapes_graph]),
+            holon=entry.holon,
+        )
+
+    @property
+    def catalogued(self) -> bool:
+        return self.holon is not None
+
+    @property
+    def shapes_ref(self) -> "str | tuple[str, ...]":
+        """What to hand ``shacl.load_shapes``: the one IRI for a legacy fluent."""
+        return self.shapes[0] if len(self.shapes) == 1 else self.shapes
+
+
+def _legacy_unless(conn: Conn, graphs: "FluentGraphs | None") -> FluentGraphs:
+    return graphs if graphs is not None else FluentGraphs.legacy(conn)
+
+
+def _g(graphs: FluentGraphs) -> dict[str, FluentGraphs]:
+    """``{"graphs": graphs}`` for a catalogued holon, ``{}`` for a dataset-wide fluent,
+    so the helpers are called exactly as they were before the catalog existed."""
+    return {"graphs": graphs} if graphs.catalogued else {}
+
+
+async def ensure_scene_home(
+    client: FusekiClient, conn: Conn, graphs: FluentGraphs, fluents: list[str]
+) -> None:
+    """Refuse a write whose fluent's current value is held outside ``graphs.scene``.
+
+    The compare-and-set guard looks in one scene graph. A holon with several scene
+    graphs could hold a fluent's value in another (it was written there before a
+    graph was added or retired, or by an ordinary push), and a write that cannot
+    see it would add a second ``holon:currentValue`` beside it. A dataset-wide
+    fluent has one scene graph, so there is nothing to check.
+    """
+    if not graphs.catalogued or not fluents:
+        return
+    values = " ".join(f"<{f}>" for f in fluents)
+    others = tuple(g for g in graphs.state if g != graphs.scene)
+    if not others:
+        return
+    query = f"""{_PREFIXES}
+SELECT DISTINCT ?fluent WHERE {{
+  VALUES ?fluent {{ {values} }}
+  {graph_clause(others, "?fluent holon:currentValue ?held .", "gh")}
+}} LIMIT 5"""
+    rows = (await client.select(conn, query)).get("results", {}).get("bindings", [])
+    if rows:
+        held = ", ".join(sorted({f"<{r['fluent']['value']}>" for r in rows}))
+        raise FluentError(
+            f"{held} holds its current value outside <{graphs.scene}>, the scene graph this holon "
+            "writes to; nothing was written. Move the value into that graph first."
+        )
 
 _PREFIXES = f"""PREFIX holon: <{HOLON_NS}>
 PREFIX hevt:  <{HEVT_NS}>
@@ -277,16 +392,13 @@ def _render_input(value: Any, *, is_iri: bool = False) -> str:
 
 
 async def _read_operation_mode(
-    client: FusekiClient, conn: Conn, *, fluent: str
+    client: FusekiClient, conn: Conn, *, fluent: str, graphs: FluentGraphs | None = None
 ) -> OperationMode:
+    g = _legacy_unless(conn, graphs)
     query = f"""{_PREFIXES}
 SELECT ?mode WHERE {{
-  GRAPH <{conn.holons_graph}> {{
-    <{fluent}> holon:fluentProperty ?prop .
-  }}
-  GRAPH <{conn.ontology_graph}> {{
-    ?prop holon:fluentOperationMode ?modeIri .
-  }}
+  {graph_clause(g.state, f"<{fluent}> holon:fluentProperty ?prop .", "gs")}
+  {graph_clause(g.ontology, "?prop holon:fluentOperationMode ?modeIri .", "go")}
   BIND(STRAFTER(STR(?modeIri), "{HOLON_NS}") AS ?mode)
 }} LIMIT 1"""
     results = await client.select(conn, query)
@@ -301,7 +413,12 @@ SELECT ?mode WHERE {{
 
 
 async def _read_current(
-    client: FusekiClient, conn: Conn, *, fluent: str, scene_graph: str | None = None
+    client: FusekiClient,
+    conn: Conn,
+    *,
+    fluent: str,
+    scene_graph: str | None = None,
+    graphs: FluentGraphs | None = None,
 ) -> tuple[TypedValue | None, str | None]:
     """Return (current value, current StateAssertion IRI), typed properly
     from the SPARQL JSON binding rather than sniffed from its string form.
@@ -311,7 +428,7 @@ async def _read_current(
     scratch copy during pre-commit validation passes the scratch IRI
     instead, so this same helper works for both.
     """
-    graph = scene_graph or conn.scene_graph
+    graph = scene_graph or _legacy_unless(conn, graphs).scene
     query = f"""{_PREFIXES}
 SELECT ?value ?assertion WHERE {{
   GRAPH <{graph}> {{
@@ -344,7 +461,9 @@ GATE_SCOPE_HOLDER = "holder"
 GATE_SCOPES = (GATE_SCOPE_ASSERTION, GATE_SCOPE_HOLDER)
 
 
-def _holder_scope_query(conn: Conn, *, fluent: str, scratch_scene: str) -> str:
+def _holder_scope_query(
+    conn: Conn, *, fluent: str, scratch_scene: str, graphs: FluentGraphs | None = None
+) -> str:
     """CONSTRUCT the extra triples the ``holder`` gate scope validates.
 
     * the holder: every holons-graph triple of a node that links to this fluent
@@ -359,25 +478,27 @@ def _holder_scope_query(conn: Conn, *, fluent: str, scratch_scene: str) -> str:
     The scratch scene is used so the candidate transition is what is seen. The
     holons graph is read live: a fluent update never writes it. Blank nodes
     reached this way are not followed any further.
+
+    "The holons graph" is ``graphs.state``: for a catalogued holon its own then
+    referenced scene graphs. Each pattern is matched inside one of them, so a
+    holder's triples must sit in a single graph to be seen together.
     """
-    holons = conn.holons_graph
+    state = _legacy_unless(conn, graphs).state
+    link = f"?s ?linkToFluent <{fluent}> . ?s ?p ?o ."
+    sibling_props = (
+        f"?holder ?linkToFluent <{fluent}> . ?holder ?linkToSibling ?s . "
+        "?s a holon:Fluent ; ?p ?o ."
+    )
+    sibling = f"?holder ?linkToFluent <{fluent}> . ?holder ?linkToSibling ?s . ?s a holon:Fluent ."
     return f"""{_PREFIXES}
 CONSTRUCT {{ ?s ?p ?o . }}
 WHERE {{
   {{
-    GRAPH <{holons}> {{ ?s ?linkToFluent <{fluent}> . ?s ?p ?o . }}
+    {graph_clause(state, link, "gh1")}
   }} UNION {{
-    GRAPH <{holons}> {{
-      ?holder ?linkToFluent <{fluent}> .
-      ?holder ?linkToSibling ?s .
-      ?s a holon:Fluent ; ?p ?o .
-    }}
+    {graph_clause(state, sibling_props, "gh2")}
   }} UNION {{
-    GRAPH <{holons}> {{
-      ?holder ?linkToFluent <{fluent}> .
-      ?holder ?linkToSibling ?s .
-      ?s a holon:Fluent .
-    }}
+    {graph_clause(state, sibling, "gh3")}
     GRAPH <{scratch_scene}> {{
       ?s ?p ?o .
       FILTER (?p IN (holon:currentValue, holon:currentAssertion))
@@ -385,7 +506,7 @@ WHERE {{
   }} UNION {{
     GRAPH <{scratch_scene}> {{ <{fluent}> holon:currentValue ?s . }}
     FILTER (isIRI(?s))
-    GRAPH <{holons}> {{ ?s ?p ?o . }}
+    {graph_clause(state, "?s ?p ?o .", "gh4")}
   }}
 }}"""
 
@@ -401,6 +522,7 @@ async def _precommit_check(
     scene_update: str,
     shapes_turtle: str,
     gate_scope: str = GATE_SCOPE_ASSERTION,
+    graphs: FluentGraphs | None = None,
 ) -> "shacl_mod.ValidationReport":
     """One fluent: see :func:`_precommit_check_many`."""
     return await _precommit_check_many(
@@ -413,6 +535,7 @@ async def _precommit_check(
         scene_update=scene_update,
         shapes_turtle=shapes_turtle,
         gate_scope=gate_scope,
+        graphs=graphs,
     )
 
 
@@ -427,6 +550,7 @@ async def _precommit_check_many(
     scene_update: str,
     shapes_turtle: str,
     gate_scope: str = GATE_SCOPE_ASSERTION,
+    graphs: FluentGraphs | None = None,
 ) -> "shacl_mod.ValidationReport":
     """Validate the exact candidate transition before it ever touches a
     live graph.
@@ -522,7 +646,9 @@ WHERE {{
         extra_turtles: list[str] = []
         if gate_scope == GATE_SCOPE_HOLDER:
             for each in fluents:
-                hq = _holder_scope_query(conn, fluent=each, scratch_scene=scratch_scene)
+                hq = _holder_scope_query(
+                    conn, fluent=each, scratch_scene=scratch_scene, graphs=graphs
+                )
                 extra_turtles.append(
                     _mem_construct(mem, hq) if readonly else await client.construct(conn, hq)
                 )
@@ -608,12 +734,18 @@ SELECT ?value WHERE {{
 
 
 async def _is_list_member(
-    client: FusekiClient, conn: Conn, *, fluent: str, value: Any, is_iri: bool
+    client: FusekiClient,
+    conn: Conn,
+    *,
+    fluent: str,
+    value: Any,
+    is_iri: bool,
+    graphs: FluentGraphs | None = None,
 ) -> bool:
     member_term = _render_input(value, is_iri=is_iri)
     query = f"""{_PREFIXES}
 SELECT ?item WHERE {{
-  GRAPH <{conn.scene_graph}> {{
+  GRAPH <{_legacy_unless(conn, graphs).scene}> {{
     <{fluent}> holon:hasListItem ?item .
     FILTER (?item = {member_term})
   }}
@@ -627,9 +759,9 @@ async def _evaluate_state_triggers(client: FusekiClient, conn: Conn, *, fluent: 
     transition. Never allowed to affect the transition itself -- see the
     module docstring's 2026-08-26 note."""
     try:
-        from .triggers import TRIGGER_STATE, evaluate_triggers  # noqa: PLC0415
+        from .triggers import TRIGGER_STATE, evaluate_all  # noqa: PLC0415
 
-        await evaluate_triggers(client, conn, kind=TRIGGER_STATE)
+        await evaluate_all(client, conn, kind=TRIGGER_STATE)
     except Exception:  # noqa: BLE001 - a trigger failure must not break the write
         log.exception(
             "StateTrigger evaluation failed after updating <%s> (transition already committed)",
@@ -650,6 +782,7 @@ async def update_fluent(
     description: str | None = None,
     attempts: int = 8,
     gate_scope: str = GATE_SCOPE_ASSERTION,
+    graphs: FluentGraphs | None = None,
 ) -> FluentUpdateResult:
     """Perform one fluent transition: an atomic ledger append plus a
     destructive scene-graph update, in a single SPARQL request -- validated
@@ -660,10 +793,14 @@ async def update_fluent(
     ``value`` means different things per operation: the absolute new value
     for SET, the delta magnitude for INSERT/REMOVE, the member IRI/literal
     for LIST_INSERT/LIST_REMOVE.
+
+    ``graphs`` is a catalogued holon's :class:`FluentGraphs`. ``None`` is the
+    dataset-wide graphs, exactly as before.
     """
     if gate_scope not in GATE_SCOPES:
         raise FluentError(f"gate_scope must be one of {', '.join(GATE_SCOPES)}, not {gate_scope!r}")
-    mode = await _read_operation_mode(client, conn, fluent=fluent)
+    g = _legacy_unless(conn, graphs)
+    mode = await _read_operation_mode(client, conn, fluent=fluent, **_g(g))
     if operation not in _VALID_OPS[mode]:
         raise FluentError(
             f"{operation.value} is not valid for a {mode.value} fluent "
@@ -674,10 +811,11 @@ async def update_fluent(
     # caller may backdate it. inserted_dt (below) is transaction time: when the
     # bridge recorded it, always the wall clock, never caller-supplied.
     asserted_dt = asserted_datetime or datetime.now(timezone.utc)
-    events_graph = conn.graph("events")
-    scene_graph = conn.scene_graph
+    events_graph = g.ledger
+    scene_graph = g.scene
+    await ensure_scene_home(client, conn, g, [fluent])
 
-    shapes_turtle = await client.get_graph(conn, conn.shapes_graph)
+    shapes_turtle = await shacl_mod.load_shapes(client, conn, g.shapes_ref)
     gated = bool(shapes_turtle.strip())
     if gated:
         # The pre-commit check below validates through the client directly, so
@@ -690,10 +828,10 @@ async def update_fluent(
             raise FluentError(str(exc)) from exc
 
     for _ in range(attempts):
-        current, current_assertion = await _read_current(client, conn, fluent=fluent)
+        current, current_assertion = await _read_current(client, conn, fluent=fluent, **_g(g))
 
         if operation is Operation.LIST_REMOVE and not await _is_list_member(
-            client, conn, fluent=fluent, value=value, is_iri=is_iri
+            client, conn, fluent=fluent, value=value, is_iri=is_iri, **_g(g)
         ):
             raise FluentError(
                 f"<{fluent}> does not have {value} in its list; nothing to remove"
@@ -777,13 +915,14 @@ INSERT {{
                     scene_update=scene_update,
                     shapes_turtle=shapes_turtle,
                     gate_scope=gate_scope,
+                    **_g(g),
                 )
             except _CandidateDidNotFire:
                 continue  # lost a race before the live commit; retry from a fresh read
             if report.blocking:
                 raise FluentError(
                     f"<{fluent}> {operation.value} rejected by shapes graph "
-                    f"<{conn.shapes_graph}> ({len(report.blocking)} violation(s)); "
+                    f"<{shacl_mod.shapes_label(g.shapes_ref)}> ({len(report.blocking)} violation(s)); "
                     "nothing live was touched -- checked on a scratch copy "
                     "before this transition ever reached events or scene",
                     report=report,
@@ -947,20 +1086,34 @@ def _xsd_datatype(value: Any) -> str | None:
 
 
 async def prior_value(
-    client: FusekiClient, conn: Conn, *, fluent: str
+    client: FusekiClient, conn: Conn, *, fluent: str, graphs: FluentGraphs | None = None
 ) -> TypedValue | None:
     """The value the fluent held immediately before its current one --
     read from the ledger, for a caller building a Set-based 'revert'.
-    Returns None if there is no prior transition."""
+    Returns None if there is no prior transition.
+
+    For a catalogued holon the current assertion is read from its scene graph and
+    the prior one from any of its ``fluent`` graphs (own, then referenced); the two
+    assertions may sit in different graphs if the holon gained a newer one."""
+    g = _legacy_unless(conn, graphs)
+    if len(g.history) == 1:
+        history = graph_clause(
+            g.history,
+            "?current hevt:supersedes ?priorAssertion . ?priorAssertion hevt:hasValue ?priorValue .",
+            "gf",
+        )
+    else:
+        history = (
+            graph_clause(g.history, "?current hevt:supersedes ?priorAssertion .", "gf1")
+            + "\n  "
+            + graph_clause(g.history, "?priorAssertion hevt:hasValue ?priorValue .", "gf2")
+        )
     query = f"""{_PREFIXES}
 SELECT ?priorValue WHERE {{
-  GRAPH <{conn.scene_graph}> {{
+  GRAPH <{g.scene}> {{
     <{fluent}> holon:currentAssertion ?current .
   }}
-  GRAPH <{conn.graph("events")}> {{
-    ?current hevt:supersedes ?priorAssertion .
-    ?priorAssertion hevt:hasValue ?priorValue .
-  }}
+  {history}
 }} LIMIT 1"""
     results = await client.select(conn, query)
     bindings = results.get("results", {}).get("bindings", [])

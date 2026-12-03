@@ -91,22 +91,29 @@ import contextvars
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from . import holon_catalog as hc
 from .acl import Animus
 from .conn import Conn
 from .fuseki import FusekiClient, FusekiError
 from .ingest import write_turtle_to_graph
-from .named_queries import NamedQuery, apply_query_params, load_named_queries
+from .named_queries import (
+    NamedQuery,
+    apply_query_params,
+    load_holon_named_queries,
+    load_named_queries,
+)
 from .named_rules import (
     NamedRule,
     RuleError,
     RuleSuspended,
     bind_rule,
     execute_named_rule,
+    load_holon_named_rules,
     load_named_rules,
 )
 from .params import ParameterError
@@ -192,6 +199,9 @@ class Trigger:
     fluent_query: str = ""
     #: ``Edge`` or ``EveryEvaluation`` (see ``FIRE_MODES``).
     fire_mode: str = FIRE_MODE_EDGE
+    #: The registry graph this definition was read from. Lets a holon-scoped
+    #: caller tell its own triggers from inherited ones.
+    registry: str | None = None
 
     @property
     def every_evaluation(self) -> bool:
@@ -422,11 +432,38 @@ async def load_named_triggers(
                 watched_predicates=frozenset(watched.get(iri, set())),
                 armed_by=pick(props, _TRIGGER_FIELDS["armed_by"]) or "",
                 fire_mode=fire_mode,
+                registry=registry,
             )
         )
 
     triggers.sort(key=lambda t: t.id)
     return TriggerLoadResult(triggers=triggers, warnings=warnings)
+
+
+async def load_holon_named_triggers(
+    client: FusekiClient, conn: Conn, graphs: Sequence[str]
+) -> TriggerLoadResult:
+    """Load the trigger registries of several graphs as one, highest precedence
+    first (a holon's own, then referenced, then the dataset's). An id found in
+    more than one keeps the first definition and each shadowed one is reported as a
+    warning. This is what a holon *lists*; what it *fires* is narrower (see
+    :func:`_evaluate`)."""
+    merged: dict[str, Trigger] = {}
+    warnings: list[str] = []
+    for graph in graphs:
+        result = await load_named_triggers(client, conn, graph=graph)
+        warnings.extend(result.warnings)
+        for trig in result.triggers:
+            kept = merged.get(trig.id)
+            if kept is None:
+                merged[trig.id] = trig
+            else:
+                warnings.append(
+                    f"trigger {trig.id!r} in <{graph}> is shadowed by <{kept.iri}> in <{kept.registry}>"
+                )
+    return TriggerLoadResult(
+        triggers=sorted(merged.values(), key=lambda t: t.id), warnings=warnings
+    )
 
 
 # --- firing ledger (edge detection) --------------------------------------------
@@ -1035,13 +1072,16 @@ async def reject_candidate(
 
 
 async def _run_condition(
-    client: FusekiClient, conn: Conn, query: NamedQuery
+    client: FusekiClient,
+    conn: Conn,
+    query: NamedQuery,
+    scope: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Run a trigger's condition query and return the distinct ``?focus``
     bindings. The condition is an ordinary named SELECT — this is the only
     place this module imposes a shape on it (a ``?focus`` projection)."""
     bound = apply_query_params(query, {})
-    results = await client.select(conn, bound.sparql)
+    results = await client.select(conn, bound.sparql, **(scope or {}))
     bindings = results.get("results", {}).get("bindings", [])
     focus: list[str] = []
     for row in bindings:
@@ -1077,6 +1117,7 @@ async def _definer_denied(
     endpoint: Any = None,
     context_query: NamedQuery | None = None,
     action_query: NamedQuery | None = None,
+    scope_graphs: Sequence[str] | None = None,
 ) -> str | None:
     """Why this trigger may not fire right now, or ``None`` if it may.
 
@@ -1089,6 +1130,10 @@ async def _definer_denied(
 
     A trigger with no recorded definer was hand-authored, before registration
     existed. It runs as it always did unless ``TRIGGERS_REQUIRE_DEFINER`` is set.
+
+    ``scope_graphs`` is a holon-scoped trigger's read scope: its definer must
+    still be able to read every graph in it (a holon made restricted after the
+    trigger was armed stops it), on top of the checks above.
     """
     if not trig.armed_by:
         from .config import get_settings  # noqa: PLC0415 - avoids an import cycle
@@ -1115,6 +1160,8 @@ async def _definer_denied(
             conn.base_url, conn.dataset, trig.iri, trig.armed_by, trig.review_required,
             condition.sparql, rule.construct, rule.target_graph, rule.write_mode,
         )
+    if scope_graphs is not None:
+        key = (*key, tuple(scope_graphs))
     now = _clock()
     cached = _recheck_cache.get(key)
     if cached is not None and now - cached[0] < DEFINER_RECHECK_TTL_SECONDS:
@@ -1147,6 +1194,14 @@ async def _definer_denied(
                 query_fn, conn, trig.armed_by,
                 condition=condition, rule=rule, review_required=trig.review_required,
             )
+        if scope_graphs is not None:
+            from .acl import holon_read_gate  # noqa: PLC0415
+
+            denied = await holon_read_gate(
+                query_fn, conn.holons_graph, person=trig.armed_by, graphs=scope_graphs
+            )
+            if denied is not None:
+                raise TriggerDenied(403, denied.reason, reason=denied.reason)
         verdict = None
     except TriggerDenied as exc:
         verdict = f"definer <{trig.armed_by}> may no longer do this: {exc.reason}"
@@ -1187,8 +1242,17 @@ async def evaluate_triggers(
     kind: str,
     touched_predicates: frozenset[str] | Callable[[], frozenset[str] | None] | None = None,
     trigger_ids: frozenset[str] | None = None,
+    holon: str | None = None,
 ) -> list[TriggerFiring]:
     """Evaluate every Active trigger of ``kind`` and act on new matches.
+
+    ``holon`` (IRI or slug of a catalogued holon) evaluates that holon's triggers
+    instead of the dataset's: only those in graphs it **owns** (an inherited
+    trigger is listed, but fires for its owner, so the ledger, keyed by trigger
+    and focus, stays unambiguous), with the condition and rule resolved through
+    the holon's merged registries and run over its read scope, and a rule's output
+    written only into a graph the holon owns. Agent and fluent actions are not
+    supported inside a holon yet and are reported as failed.
 
     Re-entrant calls (a firing's own writes reaching the post-write hook) return
     ``[]``; see ``_evaluating``.
@@ -1223,7 +1287,8 @@ async def evaluate_triggers(
     token = _evaluating.set(True)
     try:
         return await _evaluate(
-            client, conn, kind=kind, touched_predicates=touched_predicates, trigger_ids=trigger_ids
+            client, conn, kind=kind, touched_predicates=touched_predicates,
+            trigger_ids=trigger_ids, holon=holon,
         )
     finally:
         _evaluating.reset(token)
@@ -1236,8 +1301,16 @@ async def _evaluate(
     kind: str,
     touched_predicates: frozenset[str] | Callable[[], frozenset[str] | None] | None,
     trigger_ids: frozenset[str] | None,
+    holon: str | None = None,
 ) -> list[TriggerFiring]:
-    load = await load_named_triggers(client, conn)
+    entry: hc.HolonGraphs | None = None
+    if holon:
+        entry = await hc.resolve(client, conn, holon)
+        if entry is None:
+            return []
+        load = await load_holon_named_triggers(client, conn, entry.own("reactor"))
+    else:
+        load = await load_named_triggers(client, conn)
     triggers = [t for t in load.triggers if t.runnable and t.trigger_kind == kind]
     if trigger_ids is not None:
         triggers = [t for t in triggers if t.id in trigger_ids]
@@ -1253,8 +1326,26 @@ async def _evaluate(
     if not triggers:
         return []
 
-    queries = await load_named_queries(client, conn)
-    rules = await load_named_rules(client, conn)
+    scope: dict[str, Any] | None = None
+    scope_graphs: tuple[str, ...] | None = None
+    owned: frozenset[str] = frozenset()
+    if entry is not None:
+        # Imported here: holon_registry imports nothing from this module, but the
+        # reverse would tie the two together at import time for no gain.
+        from .holon_registry import registry_view  # noqa: PLC0415
+
+        query_view = await registry_view(client, conn, entry.holon, "named-query")
+        rule_view = await registry_view(
+            client, conn, entry.holon, "reactor", dataset_graph=conn.graph("named-rules")
+        )
+        queries = await load_holon_named_queries(client, conn, query_view.graphs)
+        rules = await load_holon_named_rules(client, conn, rule_view.graphs)
+        scope_graphs = entry.scope_graphs()
+        scope = {"default_graphs": scope_graphs, "named_graphs": scope_graphs}
+        owned = frozenset(g.iri for g in entry.graphs if g.status == hc.ACTIVE)
+    else:
+        queries = await load_named_queries(client, conn)
+        rules = await load_named_rules(client, conn)
     log_graph = conn.graph("trigger-log")
 
     # Only agent triggers need the endpoint registry; do not read it otherwise.
@@ -1267,6 +1358,11 @@ async def _evaluate(
 
     firings: list[TriggerFiring] = []
     for trig in triggers:
+        if entry is not None:
+            refusal = _holon_refusal(conn, trig, rules, owned)
+            if refusal:
+                firings.append(TriggerFiring(trig.id, "", "failed", detail=refusal))
+                continue
         condition = queries.by_id(trig.condition_id)
         rule = None if (trig.is_agent or trig.is_fluent) else rules.by_id(trig.on_fire_rule_id)
         action_query = queries.by_id(trig.fluent_query) if trig.is_fluent else None
@@ -1314,7 +1410,7 @@ async def _evaluate(
             continue
 
         try:
-            matches = await _run_condition(client, conn, condition)
+            matches = await _run_condition(client, conn, condition, scope)
         except FusekiError as exc:
             firings.append(
                 TriggerFiring(trig.id, "", "failed", detail=f"condition query failed: {exc}")
@@ -1357,7 +1453,7 @@ async def _evaluate(
                 denial = await _definer_denied(
                     client, conn, trig, condition, rule,
                     endpoint=agent_endpoint, context_query=agent_context,
-                    action_query=action_query,
+                    action_query=action_query, scope_graphs=scope_graphs,
                 )
                 checked = True
                 if denial:
@@ -1449,7 +1545,7 @@ async def _evaluate(
                     # Read-only: computes what the rule would produce
                     # without touching any live graph, the same operation
                     # execute_named_rule itself performs first.
-                    turtle = await client.construct(conn, sparql)
+                    turtle = await client.construct(conn, sparql, **(scope or {}))
                     firing_iri = f"{log_graph}:{uuid.uuid4().hex}"
                     candidate_iri = await _write_candidate(
                         client,
@@ -1474,7 +1570,9 @@ async def _evaluate(
                         TriggerFiring(trig.id, focus, "proposed", candidate_iri=candidate_iri)
                     )
                 else:
-                    await execute_named_rule(conn, client, rule, params={"$this": focus})
+                    await execute_named_rule(
+                        conn, client, rule, params={"$this": focus}, scope=scope
+                    )
                     await _record_firing(
                         client,
                         conn,
@@ -1493,4 +1591,92 @@ async def _evaluate(
                     TriggerFiring(trig.id, focus, "failed", detail=str(exc))
                 )
 
+    return firings
+
+
+# --- holon-scoped evaluation ---------------------------------------------------
+
+
+def _holon_refusal(
+    conn: Conn, trig: Trigger, rules: Any, owned: frozenset[str]
+) -> str | None:
+    """Why a trigger found in a holon's own registry may not run there, or ``None``.
+
+    The reasons are the ones a holon-scoped rule run is refused for: the store
+    cannot take dataset parameters, the action is one a holon does not support yet,
+    or the rule would write outside the holon's own graphs."""
+    if getattr(conn, "store_kind", "fuseki") != "fuseki":
+        return "holon_scope_unsupported: holon-scoped triggers need Fuseki's dataset parameters"
+    if trig.is_agent or trig.is_fluent:
+        return (
+            "holon_action_unsupported: a holon's triggers run rule actions only "
+            "(agent and fluent actions are dataset-level for now)"
+        )
+    rule = rules.by_id(trig.on_fire_rule_id)
+    if rule is not None and rule.target_graph not in owned:
+        return (
+            f"target_outside_holon: rule {rule.id!r} writes <{rule.target_graph}>, which is "
+            "not an active graph of this holon; a holon's trigger writes only into its own"
+        )
+    return None
+
+
+async def holons_with_reactors(
+    client: FusekiClient, conn: Conn, graphs: Sequence[str] | None = None
+) -> list[str]:
+    """The catalogued holons whose triggers a write may have set off: those that
+    own an active ``reactor`` graph and, when the written ``graphs`` are known,
+    whose read scope reaches at least one of them (a condition can only see its
+    holon's scope). Unknown graphs mean every holon that has triggers to evaluate.
+    A dataset with no catalog yields nothing, and so is evaluated exactly as before."""
+    try:
+        entries = await hc.list_holons(client, conn)
+    except (FusekiError, KeyError) as exc:
+        log.warning("could not read the holon catalog to find triggers: %s", exc)
+        return []
+    written = set(graphs) if graphs is not None else None
+    found: list[str] = []
+    for entry in entries:
+        if not entry.own("reactor"):
+            continue
+        if written is not None and not written & set(entry.scope_graphs()):
+            continue
+        found.append(entry.holon)
+    return found
+
+
+async def evaluate_all(
+    client: FusekiClient,
+    conn: Conn,
+    *,
+    kind: str,
+    touched_predicates: frozenset[str] | Callable[[], frozenset[str] | None] | None = None,
+    graphs: Sequence[str] | None = None,
+) -> list[TriggerFiring]:
+    """The dataset's triggers, then those of each holon a write may have reached.
+
+    The dataset evaluation is exactly :func:`evaluate_triggers` as it was; a holon's
+    failing to evaluate is logged and does not affect the rest."""
+    if _evaluating.get():
+        return []
+    cached: list[frozenset[str] | None] = []
+    narrowing = touched_predicates
+    if callable(touched_predicates):
+        # Working out what a write touched can mean parsing it: do it once, not
+        # once per holon.
+        def narrowing() -> frozenset[str] | None:
+            if not cached:
+                cached.append(touched_predicates())
+            return cached[0]
+
+    firings = await evaluate_triggers(client, conn, kind=kind, touched_predicates=narrowing)
+    for holon in await holons_with_reactors(client, conn, graphs):
+        try:
+            firings.extend(
+                await evaluate_triggers(
+                    client, conn, kind=kind, touched_predicates=narrowing, holon=holon
+                )
+            )
+        except Exception:  # noqa: BLE001 - one holon's failure must not stop the others
+            log.exception("trigger evaluation failed for holon <%s>", holon)
     return firings

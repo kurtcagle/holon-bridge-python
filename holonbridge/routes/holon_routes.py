@@ -28,8 +28,10 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .. import delegation as dg
+from .. import holon_catalog as hc
 from .. import sequence as sequence_mod
 from .. import shacl as shacl_mod
+from ..acl import holon_read_gate
 from ..databook import DataBook
 from ..deps import AnimusDep, BanksDep, ClientDep, ConnDep, PersonasDep, SettingsDep
 from ..fuseki import FusekiError
@@ -110,6 +112,30 @@ async def holon(
         )
     persona, _persona_source = personas.get(person_id=animus.person, dataset=conn.dataset)
 
+    # A holon with a catalog entry is read from its own and referenced graphs;
+    # anything else (and every dataset without a catalog) takes the dataset-wide
+    # path it always did. The graphs come from the catalog, never the request.
+    try:
+        entry = await hc.resolve(client, conn, iri)
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    if entry is not None:
+        iri = entry.holon
+        # A restricted holon is read only by someone it has granted, an administrator,
+        # or a holder of a read delegation naming the graph. Gated on the caller
+        # themselves, whoever they are reading on behalf of.
+        async def gate_query(q: str) -> dict:
+            return await client.select(conn, q)
+
+        try:
+            denied = await holon_read_gate(
+                gate_query, conn.holons_graph, person=animus.person, graphs=entry.scope_graphs()
+            )
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+        if denied is not None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=denied.reason)
+
     delegator: str | None = None
     if on_behalf_of:
         try:
@@ -122,7 +148,9 @@ async def holon(
             delegator = None  # asking to read as yourself is just a normal read
 
     if delegator is None:
-        scope = resolve_scope_graphs(conn, person_id=animus.person, persona=persona)
+        scope = resolve_scope_graphs(
+            conn, person_id=animus.person, persona=persona, holon=entry
+        )
     else:
 
         async def query_fn(q: str) -> dict:
@@ -147,7 +175,7 @@ async def holon(
             raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
 
         scope = resolve_scope_graphs(
-            conn, person_id=delegator, persona=delegated.persona
+            conn, person_id=delegator, persona=delegated.persona, holon=entry
         )
         delegator_private = {
             conn.persona_user_graph(delegated.persona, role, conn.person_slug(delegator))
@@ -169,6 +197,7 @@ async def holon(
             observed_at=observed_at,
             inserted_at=inserted_at,
             include_tombstoned=include_tombstoned,
+            holon_graphs=entry,
         )
     except AsOfUnsupportedError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -202,6 +231,19 @@ class CreateHolonRequest(BaseModel):
             "two must be present."
         ),
     )
+    holon: str | None = Field(
+        default=None,
+        description=(
+            "A catalogued holon (IRI or slug) to write into. With ``role`` the "
+            "target is the holon's first active graph for that role; with "
+            "``graph_iri`` (or the DataBook's graph.named_graph) that graph must "
+            "be one the holon owns. Never falls back to a dataset-wide graph."
+        ),
+    )
+    role: str | None = Field(
+        default=None,
+        description="With ``holon``: shape, scene, event, fluent, named-query or reactor.",
+    )
     shapes_graph: str | None = None
     mode: str = Field(default="merge", pattern="^(merge|replace)$")
     force_shrink: bool = Field(
@@ -234,6 +276,15 @@ async def create_holon(
     neither is present -- deliberately no default graph, unlike
     create_message, because a holon with no declared home is very likely
     a mistake rather than an intentional choice.
+
+    CHANGED 2026-12-02: ``holon`` (and optionally ``role``) name a catalogued
+    holon to write into. ``role`` alone picks the holon's first active graph
+    for that role and takes precedence over the DataBook's own
+    graph.named_graph; ``graph_iri`` or that frontmatter must otherwise be a
+    graph the holon owns. A holon that is not catalogued is a 404, and a
+    write that cannot be placed in the holon is refused rather than
+    redirected to a dataset-wide graph. The ACL, SHACL and write path after
+    this point are unchanged. Without ``holon`` nothing here changes.
     """
     try:
         book = DataBook.parse(body.databook)
@@ -260,7 +311,30 @@ async def create_holon(
             except TurtleSyntaxError as exc:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    graph_iri = body.graph_iri or book.named_graph
+    graph_iri = body.graph_iri or (None if body.role else book.named_graph)
+    if body.role and not body.holon:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, detail="role needs a holon to be a role of"
+        )
+    if body.holon:
+        try:
+            entry = await hc.resolve(client, conn, body.holon)
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+        if entry is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail={
+                    "error": "not_catalogued",
+                    "message": f"{body.holon!r} is not a catalogued holon",
+                },
+            )
+        try:
+            graph_iri = hc.pick_write_graph(entry, role=body.role, graph=graph_iri)
+        except hc.CatalogError as exc:
+            raise HTTPException(
+                exc.status, detail={"error": exc.code, "message": str(exc)}
+            ) from exc
     if not graph_iri:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,

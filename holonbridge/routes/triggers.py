@@ -38,6 +38,20 @@ system process on nobody's behalf, so reachability filtering only has
 anything to gate on these read/manual-evaluate routes. Deferred here the
 same way PR #9's Tier 3 was deferred, not silently dropped — routes below
 still require ``AnimusDep``, they just don't yet narrow by persona.
+
+CHANGED 2026-12-03 (holon catalog, Phase 6c): every route takes a ``holon`` (IRI or
+slug of a catalogued holon; a query parameter, or a body field where there is a
+body). A holon's triggers live in its own ``reactor`` graphs. Listing shows the
+merged view -- its own graphs, then the ones it references, then the dataset's --
+and marks which entries fire for it (``firesHere``): only a trigger in a graph the
+holon **owns** does; an inherited one fires for its owner. A holon's trigger
+runs rule actions only (400 ``holon_action_unsupported`` for an agent or fluent
+action), resolves its condition and rule through the holon's merged registries, and
+its rule must write into a graph the holon owns (400 ``target_outside_holon``).
+Registering writes into the holon's own reactor graph (409 ``no_registry_graph``
+when it has none) under ``{holon}:trigger:{id}``; status and delete act only on a
+trigger in an own graph (409 ``not_own_registry``). Everything that names no holon
+is the dataset registry it always was.
 """
 
 from __future__ import annotations
@@ -53,10 +67,13 @@ from ..agents.service import authorize_request
 from ..agents.trigger_action import authorize_agent_trigger
 from ..deps import AnimusDep, ClientDep, ConnDep, PersonasDep, RegistryDep, SettingsDep
 from ..fuseki import FusekiError
-from ..named_queries import load_named_queries
-from ..named_rules import load_named_rules
+from ..holon_catalog import ACTIVE
+from ..holon_registry import RegistryView
+from ..named_queries import load_holon_named_queries, load_named_queries
+from ..named_rules import load_holon_named_rules, load_named_rules
 from ..fluent_trigger_action import authorize_fluent_trigger
 from ..toolset import resolve_reachable
+from .holon_scope import holon_view, scope_dataset
 from ..trigger_authz import (
     TriggerDenied,
     authorize_definition,
@@ -80,6 +97,7 @@ from ..triggers import (
     evaluate_triggers,
     get_candidate,
     list_candidates,
+    load_holon_named_triggers,
     load_named_triggers,
     reject_candidate,
 )
@@ -93,6 +111,10 @@ class EvaluateRequest(BaseModel):
         default=None,
         description="Optional predicate IRIs to narrow evaluation to triggers "
         "that declared at least one matching watchedPredicate.",
+    )
+    holon: str | None = Field(
+        default=None,
+        description="IRI or slug of a catalogued holon: evaluate its own trigger, over its scope",
     )
 
 
@@ -144,10 +166,18 @@ class RegisterTriggerRequest(BaseModel):
     label: str | None = None
     description: str | None = None
     watched_predicates: list[str] = Field(default_factory=list)
+    holon: str | None = Field(
+        default=None,
+        description="IRI or slug of a catalogued holon: register into its own reactor graph "
+        "(rule actions only; the rule must write into a graph the holon owns)",
+    )
 
 
 class TriggerStatusRequest(BaseModel):
     status: str = Field(..., pattern="^(Active|Suspended|Deprecated)$")
+    holon: str | None = Field(
+        default=None, description="IRI or slug of a catalogued holon owning the trigger"
+    )
 
 
 def _not_found(trigger_id: str, available_ids: list[str]) -> HTTPException:
@@ -219,13 +249,100 @@ async def _authorize_definition(
         raise _http(exc) from exc
 
 
-async def _resolve_parts(conn, client, animus, personas, condition_id: str, rule_id: str):
+async def _holon_view(holon: str, conn, client, animus) -> RegistryView:
+    """The holon's trigger registry sources, after the read gate. Its triggers share
+    the ``reactor`` role with its rules; the dataset's own triggers come last."""
+    return await holon_view(
+        holon, conn, client, animus, role="reactor", dataset_graph=conn.graph("named-triggers")
+    )
+
+
+async def _registry(conn, client, animus, cache, holon: str | None, *, refresh: bool = False):
+    """``(TriggerLoadResult, RegistryView | None)``: the dataset registry when no
+    holon is named (exactly as before), otherwise the holon's merged one."""
+    if not holon:
+        result = await cache.get(
+            client, conn, kind=KIND, loader=load_named_triggers, refresh=refresh
+        )
+        return result, None
+    view = await _holon_view(holon, conn, client, animus)
+
+    async def loader(c, cn):
+        return await load_holon_named_triggers(c, cn, view.graphs)
+
+    result = await cache.get(
+        client, conn, kind=view.cache_kind(KIND), loader=loader, refresh=refresh
+    )
+    return result, view
+
+
+def _own_trigger(trig, view: RegistryView) -> None:
+    """A holon acts only on triggers in graphs it owns; an inherited one is changed
+    where it lives, and fires for its owner."""
+    if trig.registry not in view.own_graphs:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail={
+                "error": "not_own_registry",
+                "message": (
+                    f"{trig.id!r} comes from <{trig.registry}>, which {view.holon.holon} does "
+                    "not own; act on it there"
+                ),
+            },
+        )
+
+
+def _holon_rule_only(trig=None, *, agent: bool = False, fluent: bool = False) -> None:
+    if (trig is not None and (trig.is_agent or trig.is_fluent)) or agent or fluent:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "holon_action_unsupported",
+                "message": "a holon's triggers run rule actions only; agent and fluent "
+                "actions are dataset-level for now",
+            },
+        )
+
+
+def _holon_target(view: RegistryView, rule) -> None:
+    """The rule a holon's trigger runs must write into a graph the holon owns."""
+    owned = {g.iri for g in view.holon.graphs if g.status == ACTIVE}
+    if rule.target_graph not in owned:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "target_outside_holon",
+                "id": rule.id,
+                "message": f"{rule.target_graph} is not an active graph of {view.holon.holon}; "
+                "a holon's trigger writes only into its own",
+            },
+        )
+
+
+async def _holon_registries(holon: str, conn, client, animus):
+    """The merged query and rule registries a holon's trigger resolves through."""
+    q_view = await holon_view(holon, conn, client, animus, role="named-query")
+    r_view = await holon_view(
+        holon, conn, client, animus, role="reactor", dataset_graph=conn.graph("named-rules")
+    )
+    queries = await load_holon_named_queries(client, conn, q_view.graphs)
+    rules = await load_holon_named_rules(client, conn, r_view.graphs)
+    return queries, rules
+
+
+async def _resolve_parts(
+    conn, client, animus, personas, condition_id: str, rule_id: str, *, holon: str | None = None
+):
     """The condition query and action rule a trigger names, if both exist and
     this caller can reach them. Unreachable reads as unknown, like every other
-    registry, so a restricted tool never confirms its own existence."""
+    registry, so a restricted tool never confirms its own existence. With
+    ``holon`` both are looked up in the holon's merged registries."""
     person = _identified(animus)
-    queries = await load_named_queries(client, conn)
-    rules = await load_named_rules(client, conn)
+    if holon:
+        queries, rules = await _holon_registries(holon, conn, client, animus)
+    else:
+        queries = await load_named_queries(client, conn)
+        rules = await load_named_rules(client, conn)
     condition = queries.by_id(condition_id)
     rule = rules.by_id(rule_id)
 
@@ -355,14 +472,13 @@ async def list_named_triggers(
     cache: RegistryDep,
     trigger_status: str | None = Query(default=None, pattern="^(Active|Suspended|Deprecated)$"),
     refresh: bool = Query(default=False),
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
-    result = await cache.get(
-        client, conn, kind=KIND, loader=load_named_triggers, refresh=refresh
-    )
+    result, view = await _registry(conn, client, animus, cache, holon, refresh=refresh)
     triggers = result.triggers
     if trigger_status:
         triggers = [t for t in triggers if t.status == trigger_status]
-    return {
+    envelope: dict = {
         "dataset": conn.dataset,
         "graph": conn.graph("named-triggers"),
         "count": len(triggers),
@@ -371,17 +487,37 @@ async def list_named_triggers(
         "triggers": [t.summary() for t in triggers],
         "warnings": result.warnings,
     }
+    if view is not None:
+        envelope["holon"] = view.holon.holon
+        envelope["registries"] = [{"graph": s.graph, "origin": s.origin} for s in view.sources]
+        for entry, trig in zip(envelope["triggers"], triggers):
+            entry["registry"] = trig.registry
+            # Only a trigger in a graph the holon owns fires for it.
+            entry["firesHere"] = trig.registry in view.own_graphs
+    return envelope
 
 
 @router.get("/named-trigger/{trigger_id}")
 async def get_named_trigger(
-    trigger_id: str, conn: ConnDep, client: ClientDep, animus: AnimusDep, cache: RegistryDep
+    trigger_id: str,
+    conn: ConnDep,
+    client: ClientDep,
+    animus: AnimusDep,
+    cache: RegistryDep,
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
-    result = await cache.get(client, conn, kind=KIND, loader=load_named_triggers)
+    result, view = await _registry(conn, client, animus, cache, holon)
     trig = result.by_id(trigger_id)
     if trig is None:
         raise _not_found(trigger_id, [t.id for t in result.triggers])
-    return trig.summary()
+    if view is None:
+        return trig.summary()
+    return {
+        **trig.summary(),
+        "registry": trig.registry,
+        "firesHere": trig.registry in view.own_graphs,
+        "holon": view.holon.holon,
+    }
 
 
 @router.post("/named-trigger/{trigger_id}/evaluate")
@@ -400,11 +536,18 @@ async def evaluate_named_trigger(
 
     Runs only this trigger, and needs the write access a firing exercises: the
     candidates graph for a reviewed trigger, the rule's target graph for an
-    auto-executing one."""
-    result = await cache.get(client, conn, kind=KIND, loader=load_named_triggers)
+    auto-executing one. With ``holon`` the trigger must be one the holon owns; it
+    runs over the holon's scope (the caller needs to be able to read all of it) and
+    a rule that would write outside the holon's graphs is refused."""
+    result, view = await _registry(conn, client, animus, cache, body.holon)
     trig = result.by_id(trigger_id)
     if trig is None:
         raise _not_found(trigger_id, [t.id for t in result.triggers])
+    if view is not None:
+        _own_trigger(trig, view)
+        _holon_rule_only(trig)
+        # The read gate over the whole scope, and the refusal off Fuseki.
+        await scope_dataset(view, None, None, conn, client, animus)
 
     if trig.is_fluent:
         # A fluent trigger writes events, scene and sequences: the same three
@@ -423,8 +566,13 @@ async def evaluate_named_trigger(
         except TriggerDenied as exc:
             raise _http(exc) from exc
     else:
-        rules = await load_named_rules(client, conn)
+        if view is not None:
+            _queries, rules = await _holon_registries(body.holon, conn, client, animus)
+        else:
+            rules = await load_named_rules(client, conn)
         rule = rules.by_id(trig.on_fire_rule_id)
+        if rule is not None and view is not None:
+            _holon_target(view, rule)
         if rule is not None:
             await _authorize_firing(
                 conn, client, animus, rule=rule, review_required=trig.review_required
@@ -440,11 +588,17 @@ async def evaluate_named_trigger(
             kind=trig.trigger_kind,
             touched_predicates=touched,
             trigger_ids=frozenset({trig.id}),
+            holon=view.holon.holon if view is not None else None,
         )
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
 
-    return {"triggerId": trig.id, "count": len(firings), "firings": [f.as_dict() for f in firings]}
+    return {
+        "triggerId": trig.id,
+        "count": len(firings),
+        "firings": [f.as_dict() for f in firings],
+        **({"holon": view.holon.holon} if view is not None else {}),
+    }
 
 
 # --- registration ---------------------------------------------------------------
@@ -463,6 +617,33 @@ async def register_named_trigger(
     """Register (or overwrite) a named trigger. See this module's docstring for
     the checks, and why they happen here and not at firing time."""
     registry = conn.graph("named-triggers")
+    view: RegistryView | None = None
+    existing = None
+    node = ""
+    if body.holon:
+        view = await _holon_view(body.holon, conn, client, animus)
+        _holon_rule_only(agent=bool(body.on_fire_agent), fluent=bool(body.on_fire_fluent_query))
+        if not view.own_graphs:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail={
+                    "error": "no_registry_graph",
+                    "message": (
+                        f"{view.holon.holon} owns no reactor graph; add one with "
+                        "add_holon_graph (role 'reactor') first"
+                    ),
+                },
+            )
+        # An id this holon already registers is overwritten where it is; a new one
+        # goes into the first own graph. An inherited or dataset trigger of the same
+        # id is not touched: the holon's own shadows it.
+        registry = view.own_graphs[0]
+        node = f"{view.holon.holon}:trigger:{body.id}"
+        existing = (await _registry(conn, client, animus, cache, body.holon))[0].by_id(body.id)
+        if existing is not None and existing.registry in view.own_graphs:
+            registry = existing.registry
+        else:
+            existing = None
     await _require_grant(conn, client, animus, registry)
 
     if sum(bool(x) for x in (body.on_fire, body.on_fire_agent, body.on_fire_fluent_query)) != 1:
@@ -507,14 +688,16 @@ async def register_named_trigger(
         )
     else:
         condition, rule = await _resolve_parts(
-            conn, client, animus, personas, body.condition, body.on_fire
+            conn, client, animus, personas, body.condition, body.on_fire, holon=body.holon
         )
+        if view is not None:
+            _holon_target(view, rule)
         warnings = await _authorize_definition(
             conn, client, animus, personas,
             condition=condition, rule=rule, review_required=body.review_required,
         )
 
-    node = trigger_node(conn, body.id)
+    node = node or trigger_node(conn, body.id)
     try:
         turtle = render_trigger_turtle(
             node=node,
@@ -541,9 +724,14 @@ async def register_named_trigger(
             status.HTTP_400_BAD_REQUEST, detail={"error": "invalid_trigger", "message": str(exc)}
         ) from exc
 
+    update = registration_update(registry, node, turtle)
+    if existing is not None and existing.iri != node:
+        # Hand-authored under another IRI: replace it, so the id stays unique.
+        update = f"{deletion_update(registry, existing.iri)} ;\n{update}"
+
     audit.annotate(graphs=[registry])
     try:
-        await client.update(conn, registration_update(registry, node, turtle))
+        await client.update(conn, update)
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
 
@@ -558,6 +746,7 @@ async def register_named_trigger(
         "fireMode": body.fire_mode,
         "triggerStatus": body.status,
         "warnings": warnings,
+        **({"holon": view.holon.holon} if view is not None else {}),
     }
 
 
@@ -576,12 +765,19 @@ async def set_named_trigger_status(
     the registration checks: a switch that arms something is not a lesser act
     than registering it."""
     registry = conn.graph("named-triggers")
-    await _require_grant(conn, client, animus, registry)
+    if not body.holon:
+        await _require_grant(conn, client, animus, registry)
 
-    result = await cache.get(client, conn, kind=KIND, loader=load_named_triggers)
+    result, view = await _registry(conn, client, animus, cache, body.holon)
     trig = result.by_id(trigger_id)
     if trig is None:
         raise _not_found(trigger_id, [t.id for t in result.triggers])
+    if view is not None:
+        _own_trigger(trig, view)
+        registry = trig.registry  # type: ignore[assignment]
+        await _require_grant(conn, client, animus, registry)
+        if body.status == "Active":
+            _holon_rule_only(trig)
 
     warnings: list[str] = []
     if body.status == "Active" and trig.is_fluent:
@@ -604,8 +800,11 @@ async def set_named_trigger_status(
         )
     elif body.status == "Active":
         condition, rule = await _resolve_parts(
-            conn, client, animus, personas, trig.condition_id, trig.on_fire_rule_id
+            conn, client, animus, personas, trig.condition_id, trig.on_fire_rule_id,
+            holon=body.holon,
         )
+        if view is not None:
+            _holon_target(view, rule)
         warnings = await _authorize_definition(
             conn, client, animus, personas,
             condition=condition, rule=rule, review_required=trig.review_required,
@@ -627,22 +826,39 @@ async def set_named_trigger_status(
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
 
     cache.invalidate(conn, KIND)
-    return {"ok": True, "id": trigger_id, "triggerStatus": body.status, "warnings": warnings}
+    return {
+        "ok": True,
+        "id": trigger_id,
+        "triggerStatus": body.status,
+        "warnings": warnings,
+        **({"holon": view.holon.holon} if view is not None else {}),
+    }
 
 
 @router.delete("/named-trigger/{trigger_id}")
 async def delete_named_trigger(
-    trigger_id: str, conn: ConnDep, client: ClientDep, animus: AnimusDep, cache: RegistryDep
+    trigger_id: str,
+    conn: ConnDep,
+    client: ClientDep,
+    animus: AnimusDep,
+    cache: RegistryDep,
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
 ) -> dict:
     """Remove a trigger. ``check_replace`` on the registry, the same tier as
-    deleting a named query. Its firing ledger entries stay: they are history."""
+    deleting a named query. Its firing ledger entries stay: they are history. With
+    ``holon``, only a trigger in a graph the holon owns."""
     registry = conn.graph("named-triggers")
-    await _require_grant(conn, client, animus, registry, replace=True)
+    if not holon:
+        await _require_grant(conn, client, animus, registry, replace=True)
 
-    result = await cache.get(client, conn, kind=KIND, loader=load_named_triggers)
+    result, view = await _registry(conn, client, animus, cache, holon)
     trig = result.by_id(trigger_id)
     if trig is None:
         raise _not_found(trigger_id, [t.id for t in result.triggers])
+    if view is not None:
+        _own_trigger(trig, view)
+        registry = trig.registry  # type: ignore[assignment]
+        await _require_grant(conn, client, animus, registry, replace=True)
 
     audit.annotate(graphs=[registry])
     try:
@@ -655,10 +871,31 @@ async def delete_named_trigger(
 
 
 @router.post("/named-triggers/reload")
-async def reload_named_triggers(conn: ConnDep, client: ClientDep, cache: RegistryDep) -> dict:
+async def reload_named_triggers(
+    conn: ConnDep,
+    client: ClientDep,
+    cache: RegistryDep,
+    holon: str | None = Query(default=None, description="IRI or slug of a catalogued holon"),
+) -> dict:
     """Registry cache maintenance, not tool access — same reasoning as the
-    matching route in named_queries.py / named_rules.py."""
+    matching route in named_queries.py / named_rules.py. With ``holon`` it drops the
+    merged views and reports nothing about their content."""
     cache.invalidate(conn, KIND)
+    if holon:
+        from ..holon_registry import registry_view  # noqa: PLC0415
+
+        try:
+            entry = await registry_view(
+                client, conn, holon, "reactor", dataset_graph=conn.graph("named-triggers")
+            )
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+        if entry is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                detail={"error": "unknown_holon", "message": f"no catalogued holon {holon!r}"},
+            )
+        return {"ok": True, "dataset": conn.dataset, "holon": entry.holon.holon}
     result = await cache.get(client, conn, kind=KIND, loader=load_named_triggers, refresh=True)
     return {"ok": True, "dataset": conn.dataset, "count": len(result.triggers), "warnings": result.warnings}
 

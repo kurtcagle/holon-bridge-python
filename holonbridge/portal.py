@@ -63,6 +63,18 @@ portal would be advice; with it, the only way a traveller's position moves is a
 crossing that passed the lock. Delete or never register the portal and the
 property is as free as any other. It is a property of the model, not a setting.
 
+In a holon (CHANGED 2026-12-03, holon catalog Phase 6d)
+------------------------------------------------------
+
+A catalogued holon keeps its portals in the ``reactor`` graphs it owns, beside its rules
+and triggers (``{holon}:portal:{id}``); the dataset's ``portals`` graph is the last place
+looked. A holon's portal resolves its lock and effect through the holon's merged
+named-query registry and runs them over the holon's scope, and a crossing reads and writes
+the traveller's position through the holon's fluent graphs (:class:`FluentGraphs`).
+Governance follows the same reach: a fluent written *through a holon* is governed by the
+portals in that holon's registry (own, referenced and the dataset's), and a dataset-wide
+portal still governs every holon's fluents.
+
 What it does not do
 -------------------
 
@@ -82,15 +94,16 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from . import shacl as shacl_mod
 from .conn import Conn
-from .fluent import HOLON_NS, FluentError, Operation, TypedValue, _read_current
+from .fluent import HOLON_NS, FluentError, FluentGraphs, Operation, TypedValue, _read_current
 from .fluent_transaction import FluentOp, TransactionResult, update_fluents
 from .fluent_trigger_action import FluentActionInvalid, bind_action, parse_rows
 from .fuseki import FusekiClient, FusekiError
 from .named_queries import load_named_queries
+from .rdfutil import graph_clause
 from .turtle import literal
 
 log = logging.getLogger("holonbridge.portal")
@@ -134,6 +147,9 @@ class Portal:
     label: str = ""
     description: str = ""
     registered_by: str = ""
+    #: The registry graph this definition was read from, so a holon-scoped caller can
+    #: tell its own portals from inherited ones.
+    registry: str | None = None
 
     def as_dict(self) -> dict:
         out: dict[str, Any] = {
@@ -303,25 +319,89 @@ async def load_portals(
                 label=props.get("label", ""),
                 description=props.get("description", ""),
                 registered_by=props.get("registeredBy", ""),
+                registry=registry,
             )
         )
     return result
 
 
+async def load_holon_portals(
+    client: FusekiClient, conn: Conn, graphs: Sequence[str]
+) -> PortalLoadResult:
+    """Load the portal registries of several graphs as one, highest precedence first
+    (a holon's own, then referenced, then the dataset's). An id found in more than one
+    keeps the first definition and each shadowed one is reported as a warning."""
+    merged: dict[str, Portal] = {}
+    result = PortalLoadResult()
+    for graph in graphs:
+        loaded = await load_portals(client, conn, graph=graph)
+        result.warnings.extend(loaded.warnings)
+        for portal in loaded.portals:
+            kept = merged.get(portal.id)
+            if kept is None:
+                merged[portal.id] = portal
+            else:
+                result.warnings.append(
+                    f"portal {portal.id!r} in <{graph}> is shadowed by <{kept.iri}> in <{kept.registry}>"
+                )
+    result.portals = sorted(merged.values(), key=lambda p: p.id)
+    return result
+
+
+async def portal_registry_graphs(
+    client: FusekiClient, conn: Conn, holon: str | None
+) -> tuple[str, ...]:
+    """The graphs whose portals govern a write made through ``holon``: the holon's own
+    reactor graphs, those it references, then the dataset's ``portals`` graph; just the
+    dataset's when no holon is named (or none is catalogued under that name, which the
+    caller has already refused)."""
+    dataset = conn.graph("portals")
+    if not holon:
+        return (dataset,)
+    # Imported here: holon_registry does not import this module, and the two stay
+    # independent at import time.
+    from .holon_registry import registry_view  # noqa: PLC0415
+
+    view = await registry_view(client, conn, holon, "reactor", dataset_graph=dataset)
+    return view.graphs if view is not None else (dataset,)
+
+
 # --- governing a property -------------------------------------------------------
 
 
-async def governing_portals(client: FusekiClient, conn: Conn, fluent: str) -> list[str]:
+async def governing_portals(
+    client: FusekiClient,
+    conn: Conn,
+    fluent: str,
+    state_graphs: Sequence[str] | None = None,
+    portal_graphs: Sequence[str] | None = None,
+) -> list[str]:
     """Ids of the portals that govern ``fluent``, i.e. whose position property is
-    the fluent's. Non-empty means only a crossing may change it."""
+    the fluent's. Non-empty means only a crossing may change it.
+
+    ``state_graphs`` is where the fluent's declaration is read: a catalogued
+    holon's scene graphs, or ``None`` for the dataset holons graph. Without it a
+    fluent declared in a holon's own graph would show no property here, and the
+    check would pass a fluent a portal governs.
+
+    ``portal_graphs`` is where portals are read: the dataset's ``portals`` graph (the
+    default) or a holon's registry sources (:func:`portal_registry_graphs`)."""
+    declaration = graph_clause(
+        state_graphs if state_graphs is not None else (conn.holons_graph,),
+        f"<{fluent}> holon:fluentProperty ?prop .",
+        "gs",
+    )
+    portals = graph_clause(
+        portal_graphs if portal_graphs is not None else (conn.graph("portals"),),
+        f"""?portal a <{HB_NAMESPACE}{PORTAL_CLASS}> ;
+            <{HB_NAMESPACE}positionProperty> ?prop ;
+            <{HB_NAMESPACE}id> ?portalId .""",
+        "gp",
+    )
     query = f"""PREFIX holon: <{HOLON_NS}>
 SELECT ?portalId WHERE {{
-  GRAPH <{conn.holons_graph}> {{ <{fluent}> holon:fluentProperty ?prop . }}
-  GRAPH <{conn.graph("portals")}> {{
-    ?portal a <{HB_NAMESPACE}{PORTAL_CLASS}> ;
-            <{HB_NAMESPACE}positionProperty> ?prop ;
-            <{HB_NAMESPACE}id> ?portalId .
-  }}
+  {declaration}
+  {portals}
 }}"""
     # Not caught: failing open here would make a fluent writable exactly when the
     # portals graph cannot be read.
@@ -340,14 +420,22 @@ def portal_governed_message(fluent: str, portals: list[str]) -> str:
 
 
 async def _position_fluent(
-    client: FusekiClient, conn: Conn, *, traveller: str, prop: str
+    client: FusekiClient,
+    conn: Conn,
+    *,
+    traveller: str,
+    prop: str,
+    state_graphs: Sequence[str] | None = None,
 ) -> str:
+    where = graph_clause(
+        state_graphs if state_graphs is not None else (conn.holons_graph,),
+        f"""<{traveller}> ?link ?fluent .
+    ?fluent holon:fluentProperty <{prop}> .""",
+        "gs",
+    )
     query = f"""PREFIX holon: <{HOLON_NS}>
 SELECT DISTINCT ?fluent WHERE {{
-  GRAPH <{conn.holons_graph}> {{
-    <{traveller}> ?link ?fluent .
-    ?fluent holon:fluentProperty <{prop}> .
-  }}
+  {where}
 }}"""
     bindings = (await client.select(conn, query)).get("results", {}).get("bindings", [])
     fluents = sorted({b["fluent"]["value"] for b in bindings})
@@ -367,8 +455,19 @@ SELECT DISTINCT ?fluent WHERE {{
     return fluents[0]
 
 
-async def _rows(client: FusekiClient, conn: Conn, portal: Portal, query_id: str, traveller: str, *, label: str):
-    queries = await load_named_queries(client, conn)
+async def _rows(
+    client: FusekiClient,
+    conn: Conn,
+    portal: Portal,
+    query_id: str,
+    traveller: str,
+    *,
+    label: str,
+    queries: Any = None,
+    scope: Mapping[str, Any] | None = None,
+):
+    if queries is None:
+        queries = await load_named_queries(client, conn)
     named = queries.by_id(query_id)
     if named is None:
         raise PortalError(
@@ -379,7 +478,7 @@ async def _rows(client: FusekiClient, conn: Conn, portal: Portal, query_id: str,
         sparql = bind_action(named, traveller)
     except FluentActionInvalid as exc:
         raise PortalError(f"{label}_not_bindable", str(exc), status=409) from exc
-    return (await client.select(conn, sparql)).get("results", {}).get("bindings", [])
+    return (await client.select(conn, sparql, **(scope or {}))).get("results", {}).get("bindings", [])
 
 
 async def traverse(
@@ -393,14 +492,25 @@ async def traverse(
     asserted_datetime: datetime | None = None,
     description: str | None = None,
     gate_scope: str = "assertion",
+    graphs: FluentGraphs | None = None,
+    queries: Any = None,
+    scope: Mapping[str, Any] | None = None,
 ) -> Crossing:
-    """Cross ``portal`` as ``traveller``. See the module docs for the order of checks."""
+    """Cross ``portal`` as ``traveller``. See the module docs for the order of checks.
+
+    A crossing made through a catalogued holon passes its ``graphs`` (where the
+    traveller's position is read and the transaction written), the holon's merged named
+    ``queries`` (where the lock and effect are found) and the ``scope`` the lock and
+    effect run against. All three default to the dataset-wide behaviour."""
     if portal.status != "Active":
         raise PortalError("portal_suspended", f"portal {portal.id!r} is {portal.status}", status=409)
 
-    position = await _position_fluent(client, conn, traveller=traveller, prop=portal.position_property)
+    position = await _position_fluent(
+        client, conn, traveller=traveller, prop=portal.position_property,
+        state_graphs=graphs.state if graphs is not None else None,
+    )
 
-    current, _ = await _read_current(client, conn, fluent=position)
+    current, _ = await _read_current(client, conn, fluent=position, graphs=graphs)
     if current is None or current.kind != "uri" or current.lexical != portal.from_holon:
         held = "nowhere" if current is None else current.lexical
         raise PortalError(
@@ -435,7 +545,10 @@ async def traverse(
             )
 
     if portal.lock:
-        rows = await _rows(client, conn, portal, portal.lock, traveller, label="lock")
+        rows = await _rows(
+            client, conn, portal, portal.lock, traveller, label="lock",
+            queries=queries, scope=scope,
+        )
         if not rows:
             raise PortalError("locked", f"portal {portal.id!r} is locked for <{traveller}>", status=403)
         # A lock that answers with ?open (or ?allowed) false is shut too, so a lock
@@ -466,7 +579,10 @@ async def traverse(
     ]
     effects = 0
     if portal.effect:
-        rows = await _rows(client, conn, portal, portal.effect, traveller, label="effect")
+        rows = await _rows(
+            client, conn, portal, portal.effect, traveller, label="effect",
+            queries=queries, scope=scope,
+        )
         try:
             parsed = parse_rows(rows)
         except FluentActionInvalid as exc:
@@ -504,6 +620,7 @@ async def traverse(
             via_portal=portal.iri,
             traveller=traveller,
             gate_scope=gate_scope,
+            graphs=graphs,
         )
     except FluentError as exc:
         text = str(exc)

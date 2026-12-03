@@ -59,6 +59,7 @@ from .. import audit
 from .. import delegation as dg
 from ..acl import authorize_query, check_replace, extract_graph_refs
 from ..deps import AnimusDep, ClientDep, ConnDep, SettingsDep
+from .. import holon_catalog as hc
 from ..fuseki import JSONLD, FusekiError
 from ..jsonld import JsonLdError, json_ld_to_turtle, render, settings_for, to_http
 from ..trigger_hook import after_write
@@ -138,6 +139,26 @@ async def list_graphs(
         {"graph": row["g"]["value"], "triples": int(row["triples"]["value"])}
         for row in results.get("results", {}).get("bindings", [])
     ]
+    # Annotate graphs a catalogued holon owns with the holon, the role it owns
+    # the graph in and the graph's status. A graph nobody owns is listed exactly
+    # as before, so a dataset without a catalog sees no change.
+    try:
+        snap = await hc.snapshot(client, conn)
+    except FusekiError:
+        snap = None  # the listing is still useful without the annotation
+    if snap is not None and snap.owner:
+        by_graph = {
+            g.iri: (entry.holon, g)
+            for entry in snap.entries.values()
+            for g in entry.graphs
+        }
+        for item in graphs:
+            owned = by_graph.get(item["graph"])
+            if owned:
+                holon_iri, cg = owned
+                item.update({"holon": holon_iri, "holonRole": cg.role, "graphStatus": cg.status})
+            elif hc.is_catalog_graph(item["graph"], conn.holons_graph):
+                item["holonRole"] = "catalog"
     if filter:
         graphs = [g for g in graphs if filter in g["graph"]]
 

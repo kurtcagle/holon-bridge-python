@@ -223,6 +223,46 @@ class UnreadableShapesError(ValueError):
     """
 
 
+def shapes_label(ref: "str | Sequence[str]") -> str:
+    """How to name a shapes reference in a message: the IRI, or the IRIs joined."""
+    return ref if isinstance(ref, str) else ", ".join(ref)
+
+
+async def load_shapes(client: FusekiClient, conn: Conn, ref: "str | Sequence[str]") -> str:
+    """The Turtle of the shapes ``ref`` names.
+
+    One IRI (or a one-item list) is the graph exactly as stored, as it has
+    always been. Several are merged: each graph is parsed on its own and added to
+    one graph, so blank nodes in different graphs stay distinct, and a shape IRI
+    that two graphs both describe ends up with the union of their constraints.
+    That union is the point -- a holon validates against its own shapes, the
+    shapes it references and the dataset's bundled ones together, so adding a
+    holon-level shapes graph never silently drops the dataset's.
+
+    A graph that cannot be parsed refuses the whole load
+    (:class:`UnreadableShapesError`) instead of being skipped: skipping it would
+    validate against fewer shapes than were asked for and say nothing.
+    """
+    names = tuple(dict.fromkeys([ref] if isinstance(ref, str) else ref))
+    if len(names) == 1:
+        return await client.get_graph(conn, names[0])
+    merged = Graph()
+    for name in names:
+        text = await client.get_graph(conn, name)
+        if not text.strip():
+            continue
+        try:
+            merged.parse(data=text, format="turtle")
+        except Exception as exc:  # noqa: BLE001 - rdflib raises several parser types
+            detail = " ".join(str(exc).split())[:200]
+            raise UnreadableShapesError(
+                f"shapes graph <{name}> cannot be read for merging (rdflib cannot parse it; "
+                f"RDF 1.2 triple terms are a known cause), so validation was refused "
+                f"rather than run against fewer shapes. Parser said: {detail}"
+            ) from exc
+    return merged.serialize(format="turtle") if len(merged) else ""
+
+
 def ensure_enforceable(shapes_turtle: str) -> None:
     """Public name for the graph-crossing guard, for gates outside this module
     (the fluent pre-commit check validates through the client directly, so it
@@ -263,7 +303,7 @@ async def validate_full(
     conn: Conn,
     *,
     turtle: str,
-    shapes_graph: str,
+    shapes_graph: "str | Sequence[str]",
     target_graph: str | None = None,
     write_mode: str = "merge",
     reduction_rule_id: str | None = None,
@@ -292,10 +332,10 @@ async def validate_full(
     """
     if fluree_shacl.is_fluree(conn):
         fluree_shacl.reject_reduction(reduction_rule_id)
-    shapes = await client.get_graph(conn, shapes_graph)
+    shapes = await load_shapes(client, conn, shapes_graph)
     if not shapes.strip():
-        raise ValueError(f"shapes graph <{shapes_graph}> is empty or absent")
-    _reject_graph_crossing_constraints(shapes, shapes_graph)
+        raise ValueError(f"shapes graph <{shapes_label(shapes_graph)}> is empty or absent")
+    _reject_graph_crossing_constraints(shapes, shapes_label(shapes_graph))
     context_graphs = _checked_context_graphs(context_graphs)
 
     if fluree_shacl.is_fluree(conn):
@@ -336,7 +376,7 @@ async def validate_delta(
     conn: Conn,
     *,
     turtle: str,
-    shapes_graph: str,
+    shapes_graph: "str | Sequence[str]",
     target_graph: str,
     write_mode: str = "merge",
     reduction_rule_id: str | None = None,
@@ -371,10 +411,10 @@ async def validate_delta(
     """
     if fluree_shacl.is_fluree(conn):
         fluree_shacl.reject_reduction(reduction_rule_id)
-    shapes = await client.get_graph(conn, shapes_graph)
+    shapes = await load_shapes(client, conn, shapes_graph)
     if not shapes.strip():
-        raise ValueError(f"shapes graph <{shapes_graph}> is empty or absent")
-    _reject_graph_crossing_constraints(shapes, shapes_graph)
+        raise ValueError(f"shapes graph <{shapes_label(shapes_graph)}> is empty or absent")
+    _reject_graph_crossing_constraints(shapes, shapes_label(shapes_graph))
     context_graphs = _checked_context_graphs(context_graphs)
 
     if fluree_shacl.is_fluree(conn):

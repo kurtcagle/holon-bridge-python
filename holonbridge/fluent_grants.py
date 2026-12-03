@@ -13,6 +13,7 @@ A ``holon:FluentGrant`` is a stored, revocable record in the ``holons`` graph:
         holon:grantee <person> ;
         holon:coversFluent <fluent-iri> ;            # zero or more
         holon:coversFluentPrefix "urn:proc:x:" ;     # zero or more
+        holon:inHolon <holon-iri> ;                  # optional: see below
         holon:grantedBy <admin> ; holon:grantedAt "..."^^xsd:dateTime ;
         holon:validUntil "..."^^xsd:dateTime .       # optional
 
@@ -22,6 +23,13 @@ FluentGrant is honoured only by the fluent routes, which confine the write to
 fluent mechanics (portal locks, lifecycle and shape checks still apply). It
 gives no access to any graph route. Revocation keeps the record
 (``holon:revokedAt``); it is never deleted.
+
+**Scope** (CHANGED 2026-12-03, holon catalog): a grant is made either dataset-wide (no
+``holon:inHolon``) or for one catalogued holon. A write through a holon (``holon`` on the
+fluent routes, which reads and writes that holon's own graphs) is covered only by a grant
+made for that holon, and a dataset-wide write only by a dataset-wide grant. A grant never
+crosses: the same fluent IRI can mean a different thing in another holon's graphs, and a
+grant is least privilege. ``holon:inHolon`` holds the holon's catalog IRI, never a slug.
 
 No import of FastAPI or ``acl``: it builds SPARQL and Turtle and reads
 SPARQL-JSON, so it tests against an in-memory graph.
@@ -79,6 +87,7 @@ def validate(*, fluents: Iterable[str], prefixes: Iterable[str]) -> tuple[list[s
 def build_grant(
     *, iri: str, grantee: str, granted_by: str, fluents: list[str], prefixes: list[str],
     granted_at: datetime, valid_until: datetime | None, note: str | None = None,
+    holon: str | None = None,
 ) -> str:
     lines = [
         f"@prefix holon: <{HOLON}> .", f"@prefix xsd: <{XSD}> .",
@@ -90,6 +99,8 @@ def build_grant(
     ]
     lines += [f"    holon:coversFluent <{f}> ;" for f in fluents]
     lines += [f"    holon:coversFluentPrefix {_literal(p)} ;" for p in prefixes]
+    if holon:
+        lines.append(f"    holon:inHolon <{holon}> ;")
     if valid_until:
         lines.append(f'    holon:validUntil "{_iso(valid_until)}"^^xsd:dateTime ;')
     if note:
@@ -108,7 +119,7 @@ def revoke_update(holons_graph: str, iri: str, when: datetime) -> str:
 async def list_grants(query_fn: QueryFn, holons_graph: str, *, grantee: str | None = None) -> list[dict]:
     only = f"FILTER(?grantee = <{safe_iri(grantee)}>)" if grantee else ""
     result = await _run(query_fn, f"""PREFIX holon: <{HOLON}>
-SELECT ?grant ?grantee ?fluent ?prefix ?until ?revoked WHERE {{
+SELECT ?grant ?grantee ?fluent ?prefix ?until ?revoked ?holon WHERE {{
   GRAPH <{holons_graph}> {{
     ?grant a holon:FluentGrant ; holon:grantee ?grantee .
     {only}
@@ -116,13 +127,15 @@ SELECT ?grant ?grantee ?fluent ?prefix ?until ?revoked WHERE {{
     OPTIONAL {{ ?grant holon:coversFluentPrefix ?prefix }}
     OPTIONAL {{ ?grant holon:validUntil ?until }}
     OPTIONAL {{ ?grant holon:revokedAt ?revoked }}
+    OPTIONAL {{ ?grant holon:inHolon ?holon }}
   }}
 }}""")
     grants: dict[str, dict] = {}
     for b in _bindings(result):
         g = grants.setdefault(b["grant"]["value"], {
             "grant": b["grant"]["value"], "grantee": b["grantee"]["value"],
-            "fluents": set(), "prefixes": set(), "until": None, "revoked": False})
+            "fluents": set(), "prefixes": set(), "until": None, "revoked": False,
+            "holons": set()})
         if "fluent" in b:
             g["fluents"].add(b["fluent"]["value"])
         if "prefix" in b:
@@ -131,11 +144,19 @@ SELECT ?grant ?grantee ?fluent ?prefix ?until ?revoked WHERE {{
             g["until"] = b["until"]["value"]
         if "revoked" in b:
             g["revoked"] = True
+        if "holon" in b:
+            g["holons"].add(b["holon"]["value"])
+    for g in grants.values():
+        # More than one holon on a record cannot be made through the routes; it is read
+        # as covering none rather than as dataset-wide.
+        g["holon"] = next(iter(g["holons"])) if len(g["holons"]) == 1 else None
+        g["invalid_scope"] = len(g["holons"]) > 1
+        del g["holons"]
     return list(grants.values())
 
 
 def _live(g: dict, now: datetime) -> bool:
-    if g["revoked"]:
+    if g["revoked"] or g.get("invalid_scope"):
         return False
     if g["until"] is not None:
         end = _parse_dt(g["until"])
@@ -150,11 +171,16 @@ def _covers(g: dict, fluent: str) -> bool:
 
 async def find_cover(
     query_fn: QueryFn, holons_graph: str, *, person: str, fluents: Iterable[str],
-    now: datetime | None = None,
+    now: datetime | None = None, holon: str | None = None,
 ) -> dict[str, str] | None:
-    """{fluent: grant IRI} if a live grant covers EVERY fluent, else None."""
+    """{fluent: grant IRI} if a live grant covers EVERY fluent, else None.
+
+    Only grants made for ``holon`` count (``None``: the dataset-wide ones)."""
     now = now or datetime.now(timezone.utc)
-    live = [g for g in await list_grants(query_fn, holons_graph, grantee=person) if _live(g, now)]
+    live = [
+        g for g in await list_grants(query_fn, holons_graph, grantee=person)
+        if _live(g, now) and g["holon"] == holon
+    ]
     out: dict[str, str] = {}
     for f in fluents:
         match = next((g for g in live if _covers(g, f)), None)

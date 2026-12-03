@@ -556,9 +556,9 @@ class Scheduler:
 
         if job in {"trigger-sweep", "sweep-triggers"}:
             from ..triggers import TRIGGER_TEMPORAL as _TEMPORAL
-            from ..triggers import evaluate_triggers
+            from ..triggers import evaluate_all
 
-            firings = await evaluate_triggers(self._client, conn, kind=_TEMPORAL)
+            firings = await evaluate_all(self._client, conn, kind=_TEMPORAL)
             proposed = sum(1 for f in firings if f.outcome == "proposed")
             executed = sum(1 for f in firings if f.outcome == "executed")
             failed = sum(1 for f in firings if f.outcome == "failed")

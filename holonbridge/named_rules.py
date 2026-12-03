@@ -46,7 +46,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .conn import Conn
 from .fuseki import FusekiClient, FusekiError
@@ -111,6 +111,8 @@ class NamedRule:
     label: str = ""
     description: str = ""
     params: list[Parameter] = field(default_factory=list)
+    #: The registry graph this rule was read from (``None`` for one built by hand).
+    registry: str | None = None
 
     @property
     def declared(self) -> dict[str, Parameter]:
@@ -303,6 +305,7 @@ async def load_named_rules(
                 label=pick(props, _RULE_FIELDS["label"]) or rule_id,
                 description=pick(props, _RULE_FIELDS["description"]) or "",
                 params=sorted(params_by_rule.get(iri, []), key=lambda p: p.name),
+                registry=registry,
             )
         )
 
@@ -311,6 +314,33 @@ async def load_named_rules(
     # unreadable order must not let a rule preempt correctly configured ones.
     rules.sort(key=lambda r: (r.order is None, r.order if r.order is not None else 0, r.id))
     return RuleLoadResult(rules=rules, warnings=warnings)
+
+
+def _rule_order(rule: NamedRule) -> tuple[bool, int, str]:
+    return (rule.order is None, rule.order if rule.order is not None else 0, rule.id)
+
+
+async def load_holon_named_rules(
+    client: FusekiClient, conn: Conn, graphs: Sequence[str]
+) -> RuleLoadResult:
+    """Load the rule registries of several graphs as one, highest precedence first
+    (a holon's own, then referenced, then the dataset's). An id found in more than
+    one keeps the first definition and each shadowed one is reported as a warning;
+    the merged list keeps the loader's order (declared ``order``, then id)."""
+    merged: dict[str, NamedRule] = {}
+    warnings: list[str] = []
+    for graph in graphs:
+        result = await load_named_rules(client, conn, graph=graph)
+        warnings.extend(result.warnings)
+        for rule in result.rules:
+            kept = merged.get(rule.id)
+            if kept is None:
+                merged[rule.id] = rule
+            else:
+                warnings.append(
+                    f"rule {rule.id!r} in <{graph}> is shadowed by <{kept.iri}> in <{kept.registry}>"
+                )
+    return RuleLoadResult(rules=sorted(merged.values(), key=_rule_order), warnings=warnings)
 
 
 # --- binding ------------------------------------------------------------------
@@ -364,6 +394,7 @@ async def execute_named_rule(
     write_mode: str | None = None,
     target_graph: str | None = None,
     timeout: float | None = 60.0,
+    scope: Mapping[str, Any] | None = None,
 ) -> RuleRun:
     """Run a rule and apply its write mode. ``conn`` comes first, as in Node.
 
@@ -374,6 +405,10 @@ async def execute_named_rule(
     validating, and the same override lets a caller materialise a rule's
     output somewhere inspectable without touching what it would normally
     write to.
+
+    ``scope`` is the SPARQL Protocol dataset (``default_graphs`` /
+    ``named_graphs``) the rule's CONSTRUCT reads, for a holon-scoped run; the
+    scratch graph and the write to the target are unaffected by it.
     """
 
     if not rule.runnable:
@@ -392,7 +427,7 @@ async def execute_named_rule(
     scratch = f"urn:{conn.dataset}:rule-scratch:{uuid.uuid4().hex}"
 
     try:
-        turtle = await client.construct(conn, sparql, timeout=timeout)
+        turtle = await client.construct(conn, sparql, timeout=timeout, **(scope or {}))
 
         await client.update(conn, f"CREATE SILENT GRAPH <{scratch}>")
         if turtle.strip():

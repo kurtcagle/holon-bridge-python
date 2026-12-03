@@ -15,6 +15,10 @@ definer's rights -- the trigger later acts as the bridge, with nobody calling
 it -- so the bridge checks at registration that the caller could do what the
 trigger will do (see ``routes/triggers.py``).
 
+CHANGED 2026-12-03 (holon catalog, Phase 6c): every tool takes ``holon``, the IRI
+or slug of a catalogued holon (see ``list_catalog_holons``). A holon's triggers
+live in the reactor graphs it owns and run rule actions only.
+
 Not yet Toolset/persona-reachability-gated on the bridge side, same as
 named-queries/named-rules were before PR #9 -- routes/triggers.py notes
 this as deferred, not dropped.
@@ -29,7 +33,7 @@ from ..session import mcp, _call
 
 @mcp.tool()
 async def list_named_triggers(
-    trigger_status: str | None = None, refresh: bool = False
+    trigger_status: str | None = None, refresh: bool = False, holon: str | None = None
 ) -> dict:
     """List registered named triggers.
 
@@ -38,24 +42,35 @@ async def list_named_triggers(
     its condition (a named-query id) and action (a named-rule id), and
     whether firing stages to the candidate queue (``reviewRequired: true``)
     or runs the rule directly.
+
+    ``holon`` lists that holon's triggers: those in the reactor graphs it owns, then
+    those it references, then the dataset's. Each entry says which graph it came
+    from (``registry``) and whether it fires for this holon (``firesHere``): only a
+    trigger in a graph the holon owns does; an inherited one fires for its owner.
     """
     params: dict[str, Any] = {}
     if trigger_status:
         params["trigger_status"] = trigger_status
     if refresh:
         params["refresh"] = refresh
+    if holon:
+        params["holon"] = holon
     return await _call("GET", "/named-triggers", params=params or None)
 
 
 @mcp.tool()
-async def get_named_trigger(trigger_id: str) -> dict:
-    """Full definition of one named trigger, including its condition and action."""
-    return await _call("GET", f"/named-trigger/{trigger_id}")
+async def get_named_trigger(trigger_id: str, holon: str | None = None) -> dict:
+    """Full definition of one named trigger, including its condition and action.
+
+    ``holon`` resolves the id in that holon's registries instead of the dataset's."""
+    return await _call(
+        "GET", f"/named-trigger/{trigger_id}", params={"holon": holon} if holon else None
+    )
 
 
 @mcp.tool()
 async def evaluate_named_trigger(
-    trigger_id: str, touched_predicates: list[str] | None = None
+    trigger_id: str, touched_predicates: list[str] | None = None, holon: str | None = None
 ) -> dict:
     """Evaluate one trigger on demand, out of band from its normal firing path.
 
@@ -69,18 +84,24 @@ async def evaluate_named_trigger(
     A ``reviewRequired`` trigger's firing lands in the candidate queue (see
     ``list_candidates``/``get_candidate``) rather than writing immediately —
     check there for the result, not the target graph, until it's approved.
+
+    ``holon`` evaluates a trigger that holon owns, over the holon's graphs and the
+    ones it references (Fuseki only); a rule that would write outside the holon's
+    own graphs fails instead of running.
     """
-    return await _call(
-        "POST",
-        f"/named-trigger/{trigger_id}/evaluate",
-        json_body={"touched_predicates": touched_predicates},
-    )
+    body: dict[str, Any] = {"touched_predicates": touched_predicates}
+    if holon is not None:
+        body["holon"] = holon
+    return await _call("POST", f"/named-trigger/{trigger_id}/evaluate", json_body=body)
 
 
 @mcp.tool()
-async def reload_named_triggers() -> dict:
-    """Re-read the named-trigger registry, discarding the cached copy."""
-    return await _call("POST", "/named-triggers/reload")
+async def reload_named_triggers(holon: str | None = None) -> dict:
+    """Re-read the named-trigger registry, discarding the cached copy. ``holon``
+    drops that holon's merged view as well."""
+    return await _call(
+        "POST", "/named-triggers/reload", params={"holon": holon} if holon else None
+    )
 
 
 @mcp.tool()
@@ -100,6 +121,7 @@ async def register_named_trigger(
     agent_target_graph: str | None = None,
     on_fire_fluent_query: str | None = None,
     fire_mode: str = "Edge",
+    holon: str | None = None,
 ) -> dict:
     """Register (or overwrite) a named trigger.
 
@@ -159,11 +181,17 @@ async def register_named_trigger(
     trigger deactivates a holon without an admin; you then also need write
     access to the holons graph (and the ontology graph the first time). Exactly one of ``on_fire``, ``on_fire_agent`` and
     ``on_fire_fluent_query``.
+
+    **In a holon.** ``holon`` (IRI or slug of a catalogued holon) registers the
+    trigger into the first reactor graph that holon owns (409 if it has none: add
+    one with ``add_holon_graph``, role ``reactor``), under ``{holon}:trigger:{id}``.
+    The condition and rule are looked up in the holon's merged registries; the rule
+    must write into a graph the holon owns (400 ``target_outside_holon``). Only rule
+    actions are supported there (400 for an agent or fluent action). The condition
+    and rule run over the holon's graphs and the ones it references, and the trigger
+    fires only from graphs the holon owns.
     """
-    return await _call(
-        "POST",
-        "/named-trigger",
-        json_body={
+    body: dict[str, Any] = {
             "id": id,
             "trigger_kind": trigger_kind,
             "condition": condition,
@@ -179,24 +207,37 @@ async def register_named_trigger(
             "agent_target_graph": agent_target_graph,
             "on_fire_fluent_query": on_fire_fluent_query,
             "fire_mode": fire_mode,
-        },
-    )
+    }
+    if holon is not None:
+        body["holon"] = holon
+    return await _call("POST", "/named-trigger", json_body=body)
 
 
 @mcp.tool()
-async def set_named_trigger_status(trigger_id: str, status: str) -> dict:
+async def set_named_trigger_status(
+    trigger_id: str, status: str, holon: str | None = None
+) -> dict:
     """Set a trigger to ``Active``, ``Suspended`` or ``Deprecated``.
 
     Making a trigger Active re-runs the registration checks against you: a
     switch that arms something is not a lesser act than registering it.
+
+    ``holon`` acts on a trigger in a graph that holon owns (409 for an inherited
+    one: change it where it lives).
     """
-    return await _call(
-        "POST", f"/named-trigger/{trigger_id}/status", json_body={"status": status}
-    )
+    body: dict[str, Any] = {"status": status}
+    if holon is not None:
+        body["holon"] = holon
+    return await _call("POST", f"/named-trigger/{trigger_id}/status", json_body=body)
 
 
 @mcp.tool()
-async def delete_named_trigger(trigger_id: str) -> dict:
+async def delete_named_trigger(trigger_id: str, holon: str | None = None) -> dict:
     """Remove a trigger. Needs replace access to the trigger registry. Its
-    firing history stays in the ledger."""
-    return await _call("DELETE", f"/named-trigger/{trigger_id}")
+    firing history stays in the ledger. ``holon`` removes it only from a graph that
+    holon owns (409 for an inherited one)."""
+    return await _call(
+        "DELETE",
+        f"/named-trigger/{trigger_id}",
+        params={"holon": holon} if holon else None,
+    )

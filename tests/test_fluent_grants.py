@@ -137,8 +137,10 @@ def test_graph_grants_still_work_unchanged(api, recorder, store):
 
 def test_the_audit_record_names_the_fluent_grant(api, store):
     iri = stored_grant(store, fluents=[F1])
-    update(api, fluent=F1)
-    assert any(e["outcome"] and iri for e in audit_entries(store))
+    assert update(api, fluent=F1).status_code == 200
+    g = store.ds.get_context(URIRef("urn:example:audit"))
+    by = {str(o) for e in g.subjects(None, None) for o in g.objects(e, URIRef(audit.HB + "authorisedBy"))}
+    assert by == {iri}
 
 
 # --- the admin routes ---------------------------------------------------------------------

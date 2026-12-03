@@ -64,7 +64,7 @@ Kind = Literal["persistent", "memory"]
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 
 #: Shapes seeded into every new dataset's shapes graph, in this order.
-BUNDLED_SHAPES: tuple[str, ...] = ("identity.ttl", "delegation.ttl", "fluent.ttl")
+BUNDLED_SHAPES: tuple[str, ...] = ("identity.ttl", "delegation.ttl", "fluent.ttl", "catalog.ttl")
 SHAPES_DIR = Path(__file__).parent / "shapes"
 
 #: Names the bridge itself relies on. ``settings.scheduler_dataset`` is added at

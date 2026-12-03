@@ -37,6 +37,13 @@ Rules, written down because each one guards something:
 * **An empty dataset is never exported**, and the audit graph does not count as content,
   for the same reason as snapshots: an empty export taken after a restart would push a good
   one out at the moment it is needed.
+* **A holon export is its own kind.** ``take_export(..., holon=...)`` writes only the graphs
+  a catalogued holon *owns* (every role, retired ones too: the data is still its), as the
+  same TriG-plus-manifest zip, with the holon's slug, graphs and references in the
+  manifest. It never includes the default graph or a graph the holon only references, and
+  it is refused when the holon owns nothing in the store yet. Retention is counted per
+  kind, so a run of holon exports never pushes the last whole-dataset export out.
+  Importing one back is not implemented.
 * **Retention** is the newest ``SNAPSHOT_KEEP`` and, if ``SNAPSHOT_MAX_AGE_DAYS`` is set,
   nothing older than that, except that the newest export is always kept. Pruning happens
   only after the new export is in place.
@@ -68,6 +75,7 @@ from typing import Any
 from .config import Settings
 from .conn import Conn
 from .fuseki import FusekiClient
+from .holon_catalog import HolonGraphs
 from .snapshot import (
     _ID,
     SnapshotError,
@@ -209,15 +217,36 @@ class Exported:
     sha256: str
     created_at: str
     kept: int
+    holon: str | None = None
+
+
+def _holon_of(path: Path) -> str | None:
+    """The holon IRI an export file is of, from its manifest; ``None`` for a
+    whole-dataset export and for one whose manifest cannot be read."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            holon = json.loads(zf.read("manifest.json")).get("holon")
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return None
+    return holon.get("iri") if isinstance(holon, dict) else None
 
 
 def _prune(settings: Settings, dataset: str) -> int:
     """Remove exports beyond ``SNAPSHOT_KEEP`` or older than ``SNAPSHOT_MAX_AGE_DAYS``,
-    never the newest. Returns how many remain."""
+    never the newest. Returns how many remain.
+
+    Counted separately for whole-dataset exports and for each holon's, so a holon
+    export never displaces the dataset export a restore would need (and the reverse):
+    the newest of each kind is always kept."""
     ids = export_ids(settings, dataset)
-    keep = max(1, settings.snapshot_keep)
-    drop = set(ids[:-keep]) | set(expired_ids(ids, settings.snapshot_max_age_days))
     directory = _exports_dir(settings, dataset)
+    kinds: dict[str | None, list[str]] = {}
+    for export_id in ids:
+        kinds.setdefault(_holon_of(directory / f"{export_id}.trig.zip"), []).append(export_id)
+    keep = max(1, settings.snapshot_keep)
+    drop: set[str] = set()
+    for group in kinds.values():
+        drop |= set(group[:-keep]) | set(expired_ids(group, settings.snapshot_max_age_days))
     for old in drop:
         try:
             (directory / f"{old}.trig.zip").unlink()
@@ -226,11 +255,28 @@ def _prune(settings: Settings, dataset: str) -> int:
     return len(ids) - len(drop)
 
 
-async def take_export(client: FusekiClient, conn: Conn, settings: Settings, *, by: str) -> Exported:
-    """Write a zipped-TriG export of ``conn.dataset``. Raises :class:`SnapshotError`."""
+async def take_export(
+    client: FusekiClient,
+    conn: Conn,
+    settings: Settings,
+    *,
+    by: str,
+    holon: HolonGraphs | None = None,
+) -> Exported:
+    """Write a zipped-TriG export of ``conn.dataset``, or of one catalogued ``holon``'s
+    own graphs. Raises :class:`SnapshotError`."""
     out_dir = _exports_dir(settings, conn.dataset)  # raises 503/400 when snapshots are off or the name is bad
     graphs = await named_graphs(client, conn)
-    if not [g for g in graphs if g != _audit(conn)]:
+    if holon is not None:
+        owned = {g.iri for g in holon.graphs}
+        graphs = [g for g in graphs if g in owned]
+        if not graphs:
+            raise SnapshotError(
+                409,
+                "nothing_to_export",
+                f"holon {holon.holon} owns nothing in the store yet; not writing an empty export",
+            )
+    elif not [g for g in graphs if g != _audit(conn)]:
         raise SnapshotError(
             409,
             "nothing_to_export",
@@ -251,7 +297,8 @@ async def take_export(client: FusekiClient, conn: Conn, settings: Settings, *, b
     export_id = _unused_export_id(out_dir, _id_for(now))
     final = out_dir / f"{export_id}.trig.zip"
     tmp = out_dir / f".{export_id}.tmp-{os.getpid()}"
-    trig_name = f"{conn.dataset}-{export_id}.trig"
+    stem = f"{conn.dataset}-{holon.slug}" if holon is not None and holon.slug else conn.dataset
+    trig_name = f"{stem}-{export_id}.trig"
     stamp = now.timetuple()[:6]
 
     sha = hashlib.sha256()
@@ -280,9 +327,10 @@ async def take_export(client: FusekiClient, conn: Conn, settings: Settings, *, b
             sha.update(data)
             await asyncio.to_thread(handle.write, data)
 
-        await emit(f"# holonbridge export of dataset {conn.dataset}\n# exported {created_at}\n\n")
+        what = f"holon {holon.holon} of dataset {conn.dataset}" if holon is not None else f"dataset {conn.dataset}"
+        await emit(f"# holonbridge export of {what}\n# exported {created_at}\n\n")
 
-        default_text = await client.get_graph_ntriples(conn, None)
+        default_text = "" if holon is not None else await client.get_graph_ntriples(conn, None)
         if default_text.strip():
             block, count = await asyncio.to_thread(_render, None, default_text, "d_")
             await emit(block)
@@ -314,6 +362,20 @@ async def take_export(client: FusekiClient, conn: Conn, settings: Settings, *, b
             "graphs": entries,
             "blankNodes": "labels are prefixed per graph (g0001_..., d_ for the default graph)",
         }
+        if holon is not None:
+            manifest["holon"] = {
+                "iri": holon.holon,
+                "slug": holon.slug,
+                "label": holon.label,
+                "restricted": holon.restricted,
+                "graphs": [
+                    {"iri": g.iri, "role": g.role, "order": g.order, "status": g.status}
+                    for g in holon.graphs
+                ],
+                "references": [
+                    {"graph": r.graph, "role": r.role, "order": r.order} for r in holon.references
+                ],
+            }
         minfo = zipfile.ZipInfo("manifest.json", date_time=stamp)
         minfo.compress_type = zipfile.ZIP_DEFLATED
         await asyncio.to_thread(zf.writestr, minfo, json.dumps(manifest, indent=2))
@@ -343,6 +405,7 @@ async def take_export(client: FusekiClient, conn: Conn, settings: Settings, *, b
         sha.hexdigest(),
         created_at,
         kept,
+        holon.holon if holon is not None else None,
     )
 
 
@@ -362,6 +425,7 @@ def list_exports(settings: Settings, dataset: str) -> list[dict[str, Any]]:
                 manifest = json.loads(zf.read("manifest.json"))
             row.update(
                 createdBy=manifest.get("createdBy"),
+                holon=(manifest.get("holon") or {}).get("iri"),
                 graphs=len(manifest.get("graphs", [])),
                 statements=manifest.get("statements"),
                 sha256=manifest.get("sha256"),
