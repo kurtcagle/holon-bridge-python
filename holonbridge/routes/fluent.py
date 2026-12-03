@@ -79,7 +79,7 @@ from ..fluent import (
 from ..fluent_transaction import MAX_OPS, FluentOp, update_fluents
 from ..fuseki import FusekiError
 from ..lifecycle import write_block
-from ..portal import governing_portals, portal_governed_message
+from ..portal import governing_portals, portal_governed_message, portal_registry_graphs
 from ..sequence import SequenceError
 
 router = APIRouter(prefix="/fluent", tags=["fluent"])
@@ -222,7 +222,8 @@ async def update(
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=detail)
 
     governed = await governing_portals(
-        client, conn, fluent, fg.state if fluent_graphs else None
+        client, conn, fluent, fg.state if fluent_graphs else None,
+        await portal_registry_graphs(client, conn, body.holon),
     )
     if governed:
         raise HTTPException(
@@ -352,7 +353,8 @@ async def update_many(
 
     for op in ops:
         governed = await governing_portals(
-            client, conn, op.fluent, fg.state if fluent_graphs else None
+            client, conn, op.fluent, fg.state if fluent_graphs else None,
+            await portal_registry_graphs(client, conn, body.holon),
         )
         if governed:
             raise HTTPException(
