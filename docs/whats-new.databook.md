@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.52
+version: 1.0.53
 created: 2026-09-27
 updated: 2026-12-03
 author:
@@ -45,6 +45,23 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-03 (per-fluent write grants, scoped to a holon)
+
+- **A `holon:FluentGrant` lets a person write named fluents without the three graph grants** (PR #110, brought up
+  to date with the holon catalog). `POST /fluent/update` and `/fluent/update-many` accept the caller's graph grants
+  as before, or a live grant that covers every fluent in the request. A grant gives no graph write, is revocable
+  (the record is kept with `holon:revokedAt`), and may carry a `holon:validUntil`. `POST /fluent-grant`,
+  `POST /fluent-grant/revoke` and `GET /fluent-grant` are admin only, checked against the real caller so `act_as`
+  cannot mint one.
+- **A grant is dataset-wide or for one holon, and never crosses.** `POST /fluent-grant` takes an optional `holon`
+  (slug or IRI, 404 `unknown_holon` otherwise) stored as `holon:inHolon` under the catalog IRI. A write through a
+  holon (`holon` on the fluent routes, which writes that holon's own graphs) is covered only by a grant for that
+  holon; a dataset-wide write only by a dataset-wide grant; one holon's grant never covers another's. A record that
+  names more than one holon covers nothing.
+- **Audit:** `authorised_by` names the grant (the first, for a batch covered by several) and `authorised_reason`
+  lists them all. The PR as first written joined several IRIs into one value, which is not an IRI.
+- **Not done:** an MCP tool for grants; token expiry and "acting for" delegation (separate changes).
 
 ### 2026-12-03 (portals belong to a holon)
 
@@ -1148,6 +1165,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-03-e a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Per-fluent write grants, dataset-wide or for one holon" ;
+    dcterms:description "A holon:FluentGrant (grantee, exact fluents via holon:coversFluent or IRI prefixes of at least eight characters via holon:coversFluentPrefix, optional holon:validUntil, revocable with holon:revokedAt) lets a person write named fluents through POST /fluent/update and /fluent/update-many without the three graph grants, when a live grant covers every fluent in the request; it gives no graph write. POST /fluent-grant, POST /fluent-grant/revoke and GET /fluent-grant are admin only and checked against the real caller. A grant carries an optional holon:inHolon (the holon's catalog IRI; POST /fluent-grant takes holon as slug or IRI, 404 unknown_holon): a write through a holon is covered only by a grant for that holon, a dataset-wide write only by a dataset-wide grant, and a record naming more than one holon covers nothing. The audit record names the grant in authorisedBy (the first for a batch) and all of them in authorisedReason. Not done: an MCP tool for grants, token expiry, acting-for delegation." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/110> .
 
 hb:release-2026-12-03-d a hb:ReleaseNote ;
     dcterms:date "2026-12-03"^^xsd:date ;

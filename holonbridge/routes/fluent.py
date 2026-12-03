@@ -14,7 +14,10 @@ IRI-valued ``value`` into SPARQL unescaped.
   the scene graph, and (through ``sequence.mint``) the sequences graph -- so
   the caller needs an explicit ``holon:grantsWrite`` on each, checked with
   ``acl.check_write`` before anything runs. Admins pass, as everywhere. The
-  model is graph-level: there is no per-fluent permission.
+  model is graph-level. The one exception is a ``holon:FluentGrant``
+  (:mod:`holonbridge.fluent_grants`): a live grant covering every fluent in the
+  request is accepted instead of the graph grants, for a dataset-wide write only a
+  grant made dataset-wide, for a write with ``holon`` only a grant made for that holon.
 - **Attribution.** ``asserted_by`` is set from the authenticated person, not
   taken from the request. A request that names a *different* person is refused
   (400) rather than silently overridden, so a spoof attempt is visible. To
@@ -65,6 +68,7 @@ from pydantic import BaseModel, Field
 from .. import audit
 from .. import delegation as dg
 from ..acl import check_write
+from .. import fluent_grants as fgrants
 from ..deps import AnimusDep, ClientDep, ConnDep, SettingsDep
 from .. import holon_catalog as hc
 from ..fluent import (
@@ -151,6 +155,38 @@ def _safe(value: str, what: str) -> str:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=f"{what}: {exc}") from exc
 
 
+async def _authorise(
+    query_fn, conn, person: str, graphs: list[str], fluents: list[str], holon: str | None = None
+) -> None:
+    """Graph-level grants as before; failing that, a live ``holon:FluentGrant`` covering
+    every fluent in the request (see :mod:`holonbridge.fluent_grants`).
+
+    ``holon`` is the IRI of the holon the write goes through, ``None`` for a dataset-wide
+    write. A grant covers only the scope it was made for: a dataset-wide grant never
+    covers a write through a holon, and a holon's grant never covers a dataset-wide one
+    or another holon's."""
+    first_refusal: str | None = None
+    for graph in graphs:
+        decision = await check_write(query_fn, conn.holons_graph, person=person, target=graph)
+        if decision.allowed:
+            audit.annotate(authorised_by=decision.matched_grant, authorised_reason=decision.reason)
+            continue
+        first_refusal = first_refusal or f"{decision.reason} (graph: {graph})"
+        break
+    if first_refusal is None:
+        return
+    cover = await fgrants.find_cover(
+        query_fn, conn.holons_graph, person=person, fluents=fluents, holon=holon
+    )
+    if cover:
+        grants = sorted(set(cover.values()))
+        # ``authorised_by`` is one IRI; a batch may be covered by several grants.
+        audit.annotate(authorised_by=grants[0], authorised_reason="fluent grant: " + ", ".join(grants))
+        return
+    audit.annotate(reason=first_refusal)
+    raise HTTPException(status.HTTP_403_FORBIDDEN, detail=first_refusal)
+
+
 async def _resolve_graphs(client, conn, holon: str | None) -> FluentGraphs | None:
     """The fluent graphs of ``holon``; ``None`` (dataset-wide) when no holon is named.
 
@@ -213,13 +249,7 @@ async def update(
     async def query_fn(q: str) -> dict:
         return await client.select(conn, q)
 
-    for graph in graphs:
-        decision = await check_write(query_fn, conn.holons_graph, person=person, target=graph)
-        audit.annotate(authorised_by=decision.matched_grant, authorised_reason=decision.reason)
-        if not decision.allowed:
-            detail = f"{decision.reason} (graph: {graph})"
-            audit.annotate(reason=detail)
-            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=detail)
+    await _authorise(query_fn, conn, person, graphs, [fluent], fg.holon)
 
     governed = await governing_portals(
         client, conn, fluent, fg.state if fluent_graphs else None,
@@ -343,13 +373,7 @@ async def update_many(
     async def query_fn(q: str) -> dict:
         return await client.select(conn, q)
 
-    for graph in graphs:
-        decision = await check_write(query_fn, conn.holons_graph, person=person, target=graph)
-        audit.annotate(authorised_by=decision.matched_grant, authorised_reason=decision.reason)
-        if not decision.allowed:
-            detail = f"{decision.reason} (graph: {graph})"
-            audit.annotate(reason=detail)
-            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=detail)
+    await _authorise(query_fn, conn, person, graphs, [op.fluent for op in ops], fg.holon)
 
     for op in ops:
         governed = await governing_portals(
