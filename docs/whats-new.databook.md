@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.54
+version: 1.0.55
 created: 2026-09-27
 updated: 2026-12-03
 author:
@@ -45,6 +45,18 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-03 (fluent state in evidence is refused, not diverted)
+
+- **`approve_candidate` refuses a candidate that carries fluent state**, replacing the divert behaviour of the
+  previous entry (Kurt's decision: refuse whole). Fluent state is as defined there. The refusal is `422
+  fluent_state_in_evidence` with the total and the first 20 offending triples; nothing is merged or written and the
+  candidate stays Pending, so it can be rejected or proposed again without the fluent state. A candidate with no
+  fluent state, and an already-decided candidate (409, as before), behave as before. `hev:DivertedClaim`,
+  `hev:divertedFluentTriples` and the `diverted` response field are gone.
+- **Settled:** the trigger exception is a trigger whose condition matches accepted evidence and carries a fluent
+  action; a mixed evidence-and-command packet is refused, not split. Open: whether to refuse at staging as well as at
+  approval. Pending candidates already carrying fluent state would now be refused on approval; nothing scans for them.
 
 ### 2026-12-03 (approving evidence never writes fluent state)
 
@@ -1183,6 +1195,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-03-g a hb:ReleaseNote ;
+    dcterms:date "2026-12-03"^^xsd:date ;
+    rdfs:label "Fluent state in evidence is refused, not diverted" ;
+    dcterms:description "approve_candidate raises FluentStateInEvidence (a CandidateError) when the candidate's Turtle carries fluent state (holonbridge.evidence.fluent_state_triples: holon:currentValue, holon:currentAssertion, hevt:forFluent, hevt:supersedes, hevt:invalidatedAt, and every triple of a hevt:StateAssertion or of a subject carrying hevt:forFluent), before any write; POST /candidate/{id}/approve answers 422 fluent_state_in_evidence with total and the first 20 triples, and the candidate stays Pending. This replaces the divert behaviour of hb:release-2026-12-03-f: hev:DivertedClaim, hev:divertedFluentTriples and the diverted response field are removed. Settled: trigger exception, mixed packets refused. Open: refusing at staging too. Tested against rdflib, not a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python> .
 
 hb:release-2026-12-03-f a hb:ReleaseNote ;
     dcterms:date "2026-12-03"^^xsd:date ;

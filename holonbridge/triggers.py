@@ -888,6 +888,19 @@ class CandidateError(RuntimeError):
     """A candidate cannot be resolved as requested."""
 
 
+class FluentStateInEvidence(CandidateError):
+    """The candidate carries fluent state, which only a command may write.
+
+    ``triples`` is every offending triple (see :mod:`holonbridge.evidence`)."""
+
+    def __init__(self, triples: tuple[Any, ...]) -> None:
+        super().__init__(
+            f"candidate carries {len(triples)} fluent-state triple(s); evidence never writes "
+            "fluent state, and a command does"
+        )
+        self.triples = triples
+
+
 #: Longest reason a reviewer may record with a decision.
 MAX_DECISION_REASON_CHARS = 1000
 
@@ -918,13 +931,8 @@ async def _decide_candidate(
     status: str,
     animus: Animus | None,
     reason: str | None,
-    diverted: Sequence[Any] = (),
 ) -> None:
     """Close a Pending candidate and keep the decision on its record.
-
-    ``diverted`` is the fluent-state triples approval held back (see
-    :mod:`holonbridge.evidence`); they are recorded on the candidate in the same update
-    that records the decision, so a decision and its claims are both there or neither is.
 
     The candidate used to carry only its status, overwritten in place, so
     once it read "Approved" or "Rejected" nothing said who decided, when or
@@ -959,14 +967,12 @@ async def _decide_candidate(
         parts.append(f"hev:decidedByReal <{_decision_iri(real)}>")
     if reason:
         parts.append(f'hev:decisionReason "{escape_literal(reason)}"')
-    claims = evidence.claims_sparql(candidate.iri, tuple(diverted))
     await client.update(
         conn,
         f"""PREFIX hev: <{HEV_NAMESPACE}>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 DELETE {{ GRAPH <{registry}> {{ <{candidate.iri}> hev:candidateStatusValue "Pending" }} }}
-INSERT {{ GRAPH <{registry}> {{ <{candidate.iri}> {" ; ".join(parts)} .
-{claims} }} }}
+INSERT {{ GRAPH <{registry}> {{ <{candidate.iri}> {" ; ".join(parts)} }} }}
 WHERE  {{ GRAPH <{registry}> {{ <{candidate.iri}> hev:candidateStatusValue "Pending" }} }}""",
     )
     fresh = await get_candidate(client, conn, candidate.iri)
@@ -986,6 +992,10 @@ async def approve_candidate(
     shacl_delta: bool = False,
 ) -> dict[str, Any]:
     """Merge exactly the Turtle the candidate staged into its target graph.
+
+    CHANGED 2026-12-03: refuses (:class:`FluentStateInEvidence`, nothing merged, candidate
+    stays Pending) a candidate that carries fluent state -- evidence is not a command; see
+    :mod:`holonbridge.evidence`.
 
     CHANGED: now routes through ``ingest.write_turtle_to_graph`` -- the
     same ACL-checked, SHACL-gated, write-locked path ``push_turtle``,
@@ -1032,14 +1042,16 @@ async def approve_candidate(
         raise CandidateError(f"candidate is already {candidate.status}")
     _check_decision_inputs(animus, reason)  # before the merge, so a bad input writes nothing
 
-    # Evidence is not a command: fluent state (a current value, a pointer to the current
-    # assertion, a ledger entry) is written only by the fluent path. Approval merges the
-    # rest and holds that back as claims on the candidate's own record.
-    split = evidence.partition(candidate.turtle)
+    # Evidence is not a command: a current value, a pointer to the current assertion or a
+    # ledger entry is written only by the fluent path. Refused whole, before any write, so
+    # what the reviewer approves is what lands and the candidate stays Pending.
+    state = evidence.fluent_state_triples(candidate.turtle)
+    if state:
+        raise FluentStateInEvidence(state)
 
-    if split.kept.strip():
+    if candidate.turtle.strip():
         result = await write_turtle_to_graph(
-            turtle=split.kept,
+            turtle=candidate.turtle,
             graph_iri=candidate.target_graph,
             mode="merge",
             shapes_graph=shapes_graph,
@@ -1061,20 +1073,8 @@ async def approve_candidate(
         }
 
     await _decide_candidate(
-        client,
-        conn,
-        candidate=candidate,
-        status="Approved",
-        animus=animus,
-        reason=reason,
-        diverted=split.diverted,
+        client, conn, candidate=candidate, status="Approved", animus=animus, reason=reason
     )
-    if split.diverted:
-        result = {
-            **result,
-            "divertedFluentTriples": len(split.diverted),
-            "diverted": [evidence.describe(t) for t in split.diverted[: evidence.MAX_RECORDED_CLAIMS]],
-        }
     return result
 
 
