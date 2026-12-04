@@ -1,17 +1,17 @@
-"""Evidence is not a command: approving a candidate never writes fluent state.
+"""Evidence is not a command: a candidate carrying fluent state cannot be approved.
 
 Real ``propose_pipeline_candidate``, ``approve_candidate``, ``write_turtle_to_graph`` and
 ``get_candidate`` against rdflib's SPARQL engine. Fluent state is a current value, a pointer to
-the current assertion, a ledger entry and the predicates that tie one to a fluent; approval
-merges the rest and records those as ``hev:DivertedClaim`` nodes on the candidate.
+the current assertion, a ledger entry and the predicates that tie one to a fluent. Approval
+refuses a candidate that has any: nothing is merged, it stays Pending, and it can be rejected.
 """
 
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from rdflib import BNode, Graph, Literal, URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
 from holonbridge import evidence
@@ -22,6 +22,7 @@ from holonbridge.deps import get_client, require_animus, require_conn
 from holonbridge.routes import triggers as trigger_routes
 from holonbridge.triggers import (
     CandidateError,
+    FluentStateInEvidence,
     approve_candidate,
     get_candidate,
     propose_pipeline_candidate,
@@ -77,19 +78,6 @@ def _graph(store, iri: str) -> Graph:
     return g
 
 
-def _claims(store, candidate: str) -> list[dict]:
-    g = store.ds.graph(URIRef(CANDIDATES))
-    out = []
-    for node in g.objects(URIRef(candidate), URIRef(f"{HEVT}divertedClaim")):
-        one = lambda p: next(iter(g.objects(node, URIRef(f"{HEVT}{p}"))), None)  # noqa: E731
-        out.append({
-            "s": one("claimSubject"), "st": one("claimSubjectText"),
-            "p": one("claimPredicate"), "o": one("claimObject"), "ot": one("claimObjectText"),
-            "type": (node, RDF.type, URIRef(f"{HEVT}DivertedClaim")) in g,
-        })
-    return out
-
-
 @pytest.fixture
 def store():
     s = RdfStore()
@@ -97,167 +85,104 @@ def store():
     return s
 
 
-# --- the split ------------------------------------------------------------------------
+# --- detection ------------------------------------------------------------------------
 
 
-def test_nothing_diverted_leaves_the_turtle_untouched():
-    text = PREFIXES + ORDINARY
-    split = evidence.partition(text)
-    assert split.clean and split.kept == text
+def test_nothing_is_found_in_ordinary_evidence():
+    assert evidence.fluent_state_triples(PREFIXES + ORDINARY) == ()
 
 
-def test_each_kind_of_fluent_state_is_diverted_and_the_rest_kept():
+def test_each_kind_of_fluent_state_is_found_and_the_rest_is_not():
     text = PREFIXES + "\n".join([ORDINARY, VALUE, POINTER, ASSERTION,
                                  "ex:other hevt:supersedes ex:assertion-8 .",
                                  "ex:other2 hevt:invalidatedAt \"2026-01-01T00:00:00Z\"^^xsd:dateTime ."])
-    split = evidence.partition(text)
-    kept = Graph().parse(data=split.kept, format="turtle")
-    assert {str(s) for s in kept.subjects()} == {f"{EX}warehouse"} and len(kept) == 2
-    got = {(str(s), str(p)) for s, p, _ in split.diverted}
+    found = evidence.fluent_state_triples(text)
+    got = {(str(s), str(p)) for s, p, _ in found}
     assert (FLUENT, f"{HOLON}currentValue") in got and (FLUENT, f"{HOLON}currentAssertion") in got
     assert (f"{EX}other", f"{HEVT}supersedes") in got and (f"{EX}other2", f"{HEVT}invalidatedAt") in got
-    # every triple of the ledger entry goes, not only the predicate that gave it away
-    entry = {str(p) for s, p, _ in split.diverted if str(s) == f"{EX}assertion-9"}
+    # every triple of the ledger entry counts, not only the predicate that gave it away
+    entry = {str(p) for s, p, _ in found if str(s) == f"{EX}assertion-9"}
     assert entry == {str(RDF.type), f"{HEVT}hasValue", f"{HEVT}forFluent"}
-    assert len(split.diverted) == 7  # value, pointer, three ledger triples, supersedes, invalidatedAt
+    assert len(found) == 7  # value, pointer, three ledger triples, supersedes, invalidatedAt
+    assert f"{EX}warehouse" not in {str(s) for s, _, _ in found}
 
 
-def test_declaring_a_fluent_is_modelling_and_is_not_diverted():
+def test_declaring_a_fluent_is_modelling_and_is_not_found():
     text = PREFIXES + f"<{FLUENT}> holon:fluentProperty ex:stockLevel . ex:warehouse ex:holds <{FLUENT}> ."
-    assert evidence.partition(text).clean
+    assert evidence.fluent_state_triples(text) == ()
 
 
 def test_a_ledger_entry_is_recognised_by_its_type_alone():
-    split = evidence.partition(PREFIXES + "ex:a a hevt:StateAssertion ; hevt:hasValue 3 .")
-    assert len(split.diverted) == 2 and split.kept == ""
+    assert len(evidence.fluent_state_triples(PREFIXES + "ex:a a hevt:StateAssertion ; hevt:hasValue 3 .")) == 2
 
 
 def test_a_ledger_entry_is_recognised_by_forfluent_alone():
-    split = evidence.partition(PREFIXES + "ex:a hevt:forFluent ex:f ; hevt:hasValue 3 ; ex:note \"x\" .")
-    assert len(split.diverted) == 3 and split.kept == ""
+    found = evidence.fluent_state_triples(
+        PREFIXES + 'ex:a hevt:forFluent ex:f ; hevt:hasValue 3 ; ex:note "x" .'
+    )
+    assert len(found) == 3
 
 
-def test_turtle_that_does_not_parse_is_returned_unchanged():
-    assert evidence.partition("this is { not turtle").kept == "this is { not turtle"
-    assert evidence.partition("").kept == "" and evidence.partition("   ").clean
+def test_turtle_that_does_not_parse_or_is_empty_finds_nothing():
+    assert evidence.fluent_state_triples("this is { not turtle") == ()
+    assert evidence.fluent_state_triples("") == () and evidence.fluent_state_triples("   ") == ()
 
 
-def test_claim_iris_are_deterministic():
-    split = evidence.partition(PREFIXES + VALUE)
-    assert evidence.claim_iri("urn:c:1", split.diverted[0]) == evidence.claim_iri("urn:c:1", split.diverted[0])
-    assert evidence.claim_iri("urn:c:1", split.diverted[0]) != evidence.claim_iri("urn:c:2", split.diverted[0])
+def test_the_order_is_sorted_and_so_stable():
+    found = evidence.fluent_state_triples(PREFIXES + POINTER + "\n" + VALUE + "\n" + ASSERTION)
+    assert list(found) == sorted(found, key=lambda t: tuple(map(str, t)))
 
 
 # --- approval -------------------------------------------------------------------------
 
 
-async def test_a_clean_candidate_is_merged_exactly_as_before(store):
+async def test_clean_evidence_is_merged_as_before(store):
     iri = await _propose(store, ORDINARY)
     result = await _approve(store, iri)
-    assert "divertedFluentTriples" not in result and "diverted" not in result
-    assert len(_graph(store, TARGET)) == 2  # type and label, nothing else
-    assert _claims(store, iri) == []
+    assert result["ok"] is True and "diverted" not in result
+    assert len(_graph(store, TARGET)) == 2
     assert (await get_candidate(store, CONN, iri)).status == "Approved"
 
 
-async def test_approval_merges_the_ordinary_triples_and_never_writes_fluent_state(store):
+async def test_evidence_carrying_fluent_state_is_refused_whole_and_stays_pending(store):
     iri = await _propose(store, "\n".join([ORDINARY, VALUE, POINTER, ASSERTION]), target=SCENE)
-    result = await _approve(store, iri)
-    scene = _graph(store, SCENE)
-    # the ordinary triples landed
-    assert (URIRef(HOLDER), URIRef(f"{EX}label"), Literal("North")) in scene
-    # the fluent keeps its value: no second currentValue, no pointer, no ledger entry
-    assert list(scene.objects(URIRef(FLUENT), URIRef(f"{HOLON}currentValue"))) == [Literal(1)]
-    assert list(scene.objects(URIRef(FLUENT), URIRef(f"{HOLON}currentAssertion"))) == []
-    assert (URIRef(f"{EX}assertion-9"), None, None) not in scene
-    assert result["divertedFluentTriples"] == 5 and len(result["diverted"]) == 5
-    assert (await get_candidate(store, CONN, iri)).status == "Approved"
+    scene_before = set(_graph(store, SCENE))
+    with pytest.raises(FluentStateInEvidence) as err:
+        await _approve(store, iri)
+    assert len(err.value.triples) == 5
+    # nothing merged: not the fluent state, and not the ordinary triples either
+    assert set(_graph(store, SCENE)) == scene_before
+    assert (URIRef(HOLDER), None, None) not in _graph(store, SCENE)
+    assert (await get_candidate(store, CONN, iri)).status == "Pending"
 
 
-async def test_the_diverted_triples_are_kept_as_claims_on_the_candidate(store):
-    iri = await _propose(store, VALUE + "\n" + POINTER)
-    await _approve(store, iri)
-    claims = _claims(store, iri)
-    assert len(claims) == 2 and all(c["type"] for c in claims)
-    assert {(str(c["s"]), str(c["p"])) for c in claims} == {
-        (FLUENT, f"{HOLON}currentValue"), (FLUENT, f"{HOLON}currentAssertion"),
-    }
-    by_pred = {str(c["p"]): c for c in claims}
-    assert by_pred[f"{HOLON}currentAssertion"]["o"] == URIRef(f"{EX}assertion-9")
-    assert str(by_pred[f"{HOLON}currentValue"]["ot"]) == '"99"^^<http://www.w3.org/2001/XMLSchema#integer>'
-    g = store.ds.graph(URIRef(CANDIDATES))
-    assert list(g.objects(URIRef(iri), URIRef(f"{HEVT}divertedFluentTriples"))) == [Literal(2)]
-    # a claim is not live data: no triple of the working graphs says what it says
-    assert (URIRef(FLUENT), URIRef(f"{HOLON}currentValue"), Literal(99)) not in store.ds
-
-
-async def test_a_blank_node_subject_is_recorded_as_text_not_as_a_link(store):
-    iri = await _propose(store, '[] holon:currentValue 7 .')
-    await _approve(store, iri)
-    [claim] = _claims(store, iri)
-    assert claim["s"] is None and str(claim["st"]).startswith("_:")
-
-
-async def test_a_candidate_that_is_all_fluent_state_merges_nothing_and_still_decides(store, monkeypatch):
-    iri = await _propose(store, VALUE, target=TARGET)
-
-    async def _no_write(**_kw):
-        raise AssertionError("an all-fluent candidate must not reach the write path")
-
-    monkeypatch.setattr("holonbridge.triggers.write_turtle_to_graph", _no_write)
-    result = await _approve(store, iri)
-    assert len(_graph(store, TARGET)) == 0
-    assert result["validated"] is False and result["divertedFluentTriples"] == 1
-    assert (await get_candidate(store, CONN, iri)).status == "Approved"
-    assert len(_claims(store, iri)) == 1
-
-
-async def test_the_decision_and_its_claims_are_one_update(store):
+async def test_a_refusal_writes_nothing_at_all(store):
     iri = await _propose(store, ORDINARY + "\n" + VALUE)
     before = len(store.updates)
-    await _approve(store, iri)
-    decisions = [u for u in store.updates[before:] if "hev:decisionId" in u]
-    assert len(decisions) == 1 and "hev:DivertedClaim" in decisions[0]
+    with pytest.raises(FluentStateInEvidence):
+        await _approve(store, iri)
+    assert store.updates[before:] == []
 
 
-async def test_a_refused_merge_leaves_the_candidate_pending_with_no_claims(store):
+async def test_a_refusal_can_be_followed_by_a_rejection(store):
     iri = await _propose(store, ORDINARY + "\n" + VALUE)
-    store.admin = False
-    store.write_grant = False
+    with pytest.raises(FluentStateInEvidence):
+        await _approve(store, iri)
     candidate = await get_candidate(store, CONN, iri)
-    with pytest.raises(HTTPException) as err:
-        await approve_candidate(store, CONN, candidate, animus=_animus())
-    assert err.value.status_code == 403
-    assert (await get_candidate(store, CONN, iri)).status == "Pending" and _claims(store, iri) == []
+    await reject_candidate(store, CONN, candidate, animus=_animus(), reason="carries fluent state")
+    assert (await get_candidate(store, CONN, iri)).status == "Rejected"
 
 
-async def test_only_the_first_claims_are_recorded_but_the_total_always_is(store, monkeypatch):
-    monkeypatch.setattr(evidence, "MAX_RECORDED_CLAIMS", 2)
-    iri = await _propose(store, "\n".join(f"<{FLUENT}{i}> holon:currentValue {i} ." for i in range(5)))
-    result = await _approve(store, iri)
-    g = store.ds.graph(URIRef(CANDIDATES))
-    assert len(_claims(store, iri)) == 2
-    assert list(g.objects(URIRef(iri), URIRef(f"{HEVT}divertedFluentTriples"))) == [Literal(5)]
-    assert result["divertedFluentTriples"] == 5 and len(result["diverted"]) == 2
-
-
-async def test_rejecting_records_no_claims(store):
-    iri = await _propose(store, ORDINARY + "\n" + VALUE)
-    candidate = await get_candidate(store, CONN, iri)
-    await reject_candidate(store, CONN, candidate, animus=_animus(), reason="no")
-    assert _claims(store, iri) == [] and (await get_candidate(store, CONN, iri)).status == "Rejected"
-
-
-async def test_a_decided_candidate_cannot_be_approved_again_and_records_nothing_new(store):
-    iri = await _propose(store, VALUE)
+async def test_a_decided_candidate_is_reported_as_decided_not_as_fluent_state(store):
+    iri = await _propose(store, ORDINARY)
     await _approve(store, iri)
     candidate = await get_candidate(store, CONN, iri)
-    with pytest.raises(CandidateError):
+    with pytest.raises(CandidateError) as err:
         await approve_candidate(store, CONN, candidate, animus=_animus())
-    assert len(_claims(store, iri)) == 1
+    assert not isinstance(err.value, FluentStateInEvidence)
 
 
-async def test_the_approval_route_reports_what_was_diverted(store):
+async def test_the_refusal_is_a_422_that_names_the_triples(store):
     iri = await _propose(store, ORDINARY + "\n" + VALUE)
     app = FastAPI()
     app.state.settings = Settings()
@@ -271,6 +196,27 @@ async def test_the_approval_route_reports_what_was_diverted(store):
     app.dependency_overrides[require_animus] = _a
     store.admin = True
     cid = iri.rsplit(":", 1)[1]
-    body = TestClient(app).post(f"/candidate/{cid}/approve").json()
-    assert body["status"] == "Approved" and body["divertedFluentTriples"] == 1
-    assert body["diverted"][0]["p"] == f"<{HOLON}currentValue>"
+    resp = TestClient(app).post(f"/candidate/{cid}/approve")
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert detail["error"] == "fluent_state_in_evidence" and detail["total"] == 1
+    assert detail["triples"][0]["p"] == f"<{HOLON}currentValue>"
+    assert TestClient(app).get(f"/candidate/{cid}").json()["status"] == "Pending"
+
+
+async def test_the_listing_of_offending_triples_is_capped_but_the_total_is_not(store, monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_LISTED", 2)
+    iri = await _propose(store, "\n".join(f"<{FLUENT}{i}> holon:currentValue {i} ." for i in range(5)))
+    app = FastAPI()
+    app.state.settings = Settings()
+    app.include_router(trigger_routes.router)
+
+    async def _a() -> Animus:
+        return _animus()
+
+    app.dependency_overrides[require_conn] = lambda: CONN
+    app.dependency_overrides[get_client] = lambda: store
+    app.dependency_overrides[require_animus] = _a
+    store.admin = True
+    detail = TestClient(app).post(f"/candidate/{iri.rsplit(':', 1)[1]}/approve").json()["detail"]
+    assert detail["total"] == 5 and len(detail["triples"]) == 2

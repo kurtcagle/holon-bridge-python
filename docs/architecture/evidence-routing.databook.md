@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-evidence-routing
 title: "Evidence Is Not a Command: Routing Evidence and Commands in HolonBridge"
 type: databook
-version: 1.0.0
+version: 1.1.0
 created: 2026-12-03
 updated: 2026-12-03
 author:
@@ -16,10 +16,10 @@ description: >
   Evidence is staged as a candidate, and on approval becomes part of the working
   knowledge graph; it never changes a fluent directly. A command goes through its
   own pathway and may update fluents. The one exception is a trigger that acts on
-  accepted evidence. Records the settled decisions, what the first pull request
-  enforces (fluent state is diverted at approval), a gap analysis against the
-  current code, and the remaining work items.
-status: step-1-implemented
+  accepted evidence. Records the settled decisions, what is enforced today
+  (approval refuses a candidate that carries fluent state), a gap analysis against
+  the current code, and the remaining work items.
+status: step-1-implemented-refuse
 subject:
   - evidence
   - commands
@@ -42,7 +42,7 @@ Settled by Kurt Cagle on 2026-12-03:
 3. **The exception.** Accepted evidence that becomes part of a trigger may change fluent
    values, though this should be exceptional.
 
-Reading of rule 3, to be confirmed: the evidence does not touch the fluent. Once it is in
+Reading of rule 3, confirmed 2026-12-03: the evidence does not touch the fluent. Once it is in
 the working graph, a **trigger** whose condition matches it may carry a fluent action, and
 that action is a command issued by the trigger under its definer's authority, through the
 ordinary fluent path. The evidence is the cause; the trigger is the author of the change.
@@ -69,19 +69,21 @@ not state, and passes through unchanged.
 
 ## 4. What step 1 implements
 
-`approve_candidate` now partitions the candidate's Turtle (`holonbridge/evidence.py`).
+`approve_candidate` checks the candidate's Turtle (`holonbridge/evidence.py`) before it does
+anything else.
 
-- Triples that are not fluent state are merged exactly as before, through the same
-  ACL- and SHACL-gated write.
-- Fluent-state triples are **diverted, not dropped, and the candidate is not rejected**.
-  They are kept on the candidate's own record as `hev:DivertedClaim` nodes, so a person can
-  see them and issue a command if they agree.
-- The claims are written in the same SPARQL update as the decision, so a decision and its
-  claims are both there or neither is.
-- A candidate with no fluent state is merged byte for byte as before and records nothing.
-- A candidate that is *entirely* fluent state merges nothing, makes no write call, and is
-  still decided.
-- Turtle that does not parse is passed through, so the write path gives its ordinary error.
+- A candidate with **no fluent state** is merged exactly as before, through the same ACL-
+  and SHACL-gated write.
+- A candidate with **any fluent state is refused whole**: `422 fluent_state_in_evidence`,
+  nothing merged, nothing written, the candidate stays Pending. The response gives the
+  total and the first 20 offending triples. The reviewer can reject the candidate, or have
+  evidence proposed again without the fluent state.
+- It is refused, not partly merged, so what a reviewer approves is what lands. Kurt chose
+  this on 2026-12-03; the first version (PR #127) diverted the fluent part into
+  `hev:DivertedClaim` nodes and merged the rest, and that machinery has been removed.
+- Turtle that does not parse is passed to the write path, which gives its ordinary error.
+- A candidate that is already decided is reported as decided (409), not as carrying fluent
+  state.
 
 Worked example. A candidate holds:
 
@@ -90,29 +92,23 @@ ex:warehouse a ex:Site ; ex:label "North" .
 ex:fluent-stock holon:currentValue 99 .
 ```
 
-Approval merges the first line. The second is recorded on the candidate:
+Approval is refused, and the whole candidate stays Pending:
 
-```turtle
-<urn:ds:candidates:c1> hev:divertedFluentTriples 1 ;
-    hev:divertedClaim <urn:ds:candidates:c1:claim:4065a0ae73616a4e> .
-<urn:ds:candidates:c1:claim:4065a0ae73616a4e> a hev:DivertedClaim ;
-    hev:claimSubject <urn:ex:fluent-stock> ;
-    hev:claimPredicate <https://w3id.org/holon/currentValue> ;
-    hev:claimObjectText "\"99\"^^<http://www.w3.org/2001/XMLSchema#integer>" ;
-    hev:divertedBecause "fluent state: written by a command, not by approved evidence" .
+```json
+{"detail": {"error": "fluent_state_in_evidence", "total": 1,
+  "triples": [{"s": "<urn:ex:fluent-stock>",
+               "p": "<https://w3id.org/holon/currentValue>",
+               "o": "\"99\"^^<http://www.w3.org/2001/XMLSchema#integer>"}]}}
 ```
 
-Plain IRIs are stored as links; literals and blank nodes are stored as N3 text, so no
-stored term can be read back as live data. The claim IRI is a hash of the triple under the
-candidate's IRI, so recording the same claim twice is one node. At most 200 claims are
-recorded per candidate; the total is always recorded in `hev:divertedFluentTriples`. The
-approval response reports `divertedFluentTriples` and a capped `diverted` list.
+To change the stock level, issue a command (`POST /fluent/update`). To record the site,
+propose the first line alone.
 
 ## 5. Gap analysis against the code
 
 | Path | What it does today | Status |
 |---|---|---|
-| `POST /candidate/{id}/approve` | Merges the candidate | **Done**: fluent state diverted |
+| `POST /candidate/{id}/approve` | Merges the candidate | **Done**: refused if it carries fluent state |
 | `POST /pipeline/{id}/propose-candidate`, trigger and agent staging | The only ways to stage a candidate | No general evidence-submission route |
 | `/ingest` (packets) | Writes the payload with `write_turtle_to_graph`; the receipt goes to the inbox graph | **Open**: any triple the caller holds a graph grant for lands |
 | `push_turtle`, graph routes | Same write path | **Open**, as above |
@@ -124,7 +120,7 @@ a security boundary: a caller with a graph grant can still write fluent triples 
 
 ## 6. Work items
 
-1. **Divert fluent state on approval.** Implemented in this pull request.
+1. **Refuse fluent state on approval.** Done.
 2. **Envelope header** declaring a submission as evidence or command, and a general
    evidence-submission route. Evidence routes to a candidate, a command to the fluent path.
 3. **Trigger fluent actions in holons and holon portals**, so "evidence, then trigger, then
@@ -132,20 +128,28 @@ a security boundary: a caller with a graph grant can still write fluent triples 
 4. **Derived assertions cite their evidence.** A fluent assertion produced by a trigger
    should name the candidate it came from. Not yet checked: whether the ledger already has
    a field for this.
-5. **Mixed packets** (evidence and command in one): split or refuse. Preferred: the packet
-   declares its kind up front, and a mixed packet is refused.
+5. **Mixed packets** (evidence and command in one) are **refused**. The packet declares its
+   kind up front in the envelope; it is not split.
 
-## 7. For Kurt to confirm
+## 7. Decisions
 
-- **Divert or reject.** A candidate carrying fluent state is partly merged, with the rest
-  kept as claims. The alternative is to reject the whole candidate. Diverting keeps the
-  evidence usable; rejecting is stricter and simpler to reason about.
-- **The trigger exception** as read in section 1.
-- **Item 5**, refuse versus split.
+Settled by Kurt Cagle on 2026-12-03:
+
+- The trigger exception, as read in section 1.
+- A candidate carrying fluent state is **refused whole**, not diverted.
+- A mixed packet is **refused**, not split.
+
+Open:
+
+- **Where to refuse.** Today only at approval, so a bad candidate waits for a reviewer to
+  find out. Refusing at staging (`propose_pipeline_candidate` and the trigger and agent
+  stagers) would give the proposer the error at once. Approval would keep the check as a
+  backstop for candidates staged before the change.
 
 ## 8. Limits and what was not verified
 
-- Tested against the in-memory rdflib store, not a live Fuseki. That the decision and its
-  claims are one atomic update on Jena is assumed, not observed.
-- A candidate staged before this change and approved after it is partitioned like any other.
-- Blank nodes are not preserved as nodes in a claim; they are recorded as text.
+- Tested against the in-memory rdflib store, not a live Fuseki. A refusal writes nothing, so
+  there is no multi-operation update to be atomic on Jena.
+- A candidate staged before this change and approved after it is checked like any other.
+- Pending candidates that already carry fluent state, if any exist in a live dataset, will
+  now be refused on approval. Nothing here scans for them.

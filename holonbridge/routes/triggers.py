@@ -89,10 +89,12 @@ from ..trigger_registry import (
     trigger_node,
     validate_watched_predicates,
 )
+from .. import evidence
 from ..triggers import (
     CandidateError,
     TRIGGER_KINDS,
     TRIGGER_STATUSES,
+    FluentStateInEvidence,
     approve_candidate,
     evaluate_triggers,
     get_candidate,
@@ -987,6 +989,16 @@ async def approve_candidate_proposal(
             shacl_required=settings.shacl_required,
             shacl_delta=settings.shacl_delta,
         )
+    except FluentStateInEvidence as exc:
+        raise HTTPException(
+            422,  # a literal: Starlette renamed the constant between versions
+            detail={
+                "error": "fluent_state_in_evidence",
+                "message": str(exc),
+                "total": len(exc.triples),
+                "triples": [evidence.describe(t) for t in exc.triples[: evidence.MAX_LISTED]],
+            },
+        ) from exc
     except CandidateError as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT, detail={"error": "candidate_not_pending", "message": str(exc)}
