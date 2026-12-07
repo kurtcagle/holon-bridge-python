@@ -82,6 +82,7 @@ ROLE_PREDICATE: Final[dict[str, str]] = {
     "fluent": HOLON + "hasFluentGraph",
     "named-query": HOLON + "hasNamedQueryGraph",
     "reactor": HOLON + "hasReactorGraph",
+    "report": HOLON + "hasReportGraph",
 }
 PREDICATE_ROLE: Final[dict[str, str]] = {v: k for k, v in ROLE_PREDICATE.items()}
 
@@ -91,7 +92,7 @@ REFERENCE_ROLES: Final = HOLON_ROLES + ("ontology", "taxonomy")
 
 #: A new holon declares these unless told otherwise. Only ``scene`` is
 #: required; the rest cost nothing to declare because graphs materialise lazily.
-DEFAULT_ROLES: Final = ("scene", "fluent", "event")
+DEFAULT_ROLES: Final = ("scene", "fluent", "event", "report")
 
 #: The dataset-wide role graph a holon role maps to when a holon is the
 #: implicit root (no catalog). ``fluent`` shares the events graph (plan D8).
@@ -102,6 +103,7 @@ LEGACY_ROLE: Final[dict[str, str]] = {
     "fluent": "events",
     "named-query": "named-queries",
     "reactor": "named-triggers",
+    "report": "validation-reports",
 }
 
 SLUG_RE: Final = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")

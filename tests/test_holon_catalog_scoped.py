@@ -159,7 +159,7 @@ async def test_the_client_puts_the_dataset_on_the_url(monkeypatch):
 
 async def test_a_holons_scope_is_its_own_active_graphs_then_its_references():
     store, a, b = await _world()
-    assert set(a.scope_graphs()) == {*a.own("scene"), *a.own("event"), *a.own("fluent"), SHARED_ONTOLOGY}
+    assert set(a.scope_graphs()) == {*a.own("scene"), *a.own("event"), *a.own("fluent"), *a.own("report"), SHARED_ONTOLOGY}
     assert a.scope_graphs()[-1] == SHARED_ONTOLOGY
     assert not set(a.scope_graphs()) & set(b.scope_graphs())
     await hc.retire_graph(store, CONN, a.own("event")[0])

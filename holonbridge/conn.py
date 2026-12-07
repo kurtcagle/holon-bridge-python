@@ -133,6 +133,7 @@ GRAPH_ROLES: Final = (
     "named-triggers",
     "portals",
     "trigger-log",
+    "validation-reports",
     "candidates",
     "agents",
     "agent-calls",
@@ -149,7 +150,10 @@ GRAPH_ROLES: Final = (
 #: above, because a holon may own several graphs per role. ``fluent`` is state
 #: history; for a holon whose history still lives in the events graph it
 #: resolves to the same graph as ``event`` (see holon_catalog.LEGACY_ROLE).
-HOLON_ROLES: Final = ("shape", "scene", "event", "fluent", "named-query", "reactor")
+#: ``report`` is where stored SHACL validation reports for the holon's data go
+#: (see ``validation_report``); for the implicit root it is the dataset-wide
+#: ``urn:{dataset}:validation-reports`` graph.
+HOLON_ROLES: Final = ("shape", "scene", "event", "fluent", "named-query", "reactor", "report")
 
 #: Prefix of every catalogued holon's IRI: ``urn:holon:{slug}-{uuid}``.
 HOLON_IRI_PREFIX: Final = "urn:holon:"
