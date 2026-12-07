@@ -34,6 +34,7 @@ from .routes import (
     dataset_create,
     dataset_export,
     dataset_snapshot,
+    databook_docs,
     delegation,
     events,
     focus,
@@ -136,6 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(sparql.router)
     app.include_router(graphs.router)
     app.include_router(holon_routes.router)
+    app.include_router(databook_docs.router)
     app.include_router(lifecycle_routes.router)
     app.include_router(events.router)
     app.include_router(fluent.router)

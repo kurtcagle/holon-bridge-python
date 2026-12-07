@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.56
+version: 1.0.57
 created: 2026-09-27
 updated: 2026-12-07
 author:
@@ -45,6 +45,31 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-07 (DataBooks as RDF, prose and blocks in order)
+
+- **A whole DataBook can be described as RDF and rendered back.** New `holonbridge.databook_rdf`, with
+  `POST /databook/to-rdf`, `POST /databook/from-rdf`, `POST /databook/store`, `GET /databook/render`,
+  `GET /databook/sequence` and MCP tools `databook_to_rdf`, `rdf_to_databook`, `store_databook`,
+  `render_stored_databook`, `get_databook_sequence`. `create_holon` still lifts
+  out one RDF block and drops the rest; this keeps the document. Frontmatter is a YAML literal on a `dbk:DataBook`
+  node; the body is one `rdf:List` (`dbk:sequence`) of segments, each a `dbk:Prose` (Markdown literal) or a `dbk:Block`
+  (any fence language: Turtle, SPARQL, Python, JSON...) with its `databook:id`, other header comments and
+  `mode=...` directives. Source text is a literal typed by fence language (`lang:sparql`, `lang:python`).
+- **Order is the list, nothing else.** No stored position (it would have to be renumbered on every insert); the index
+  comes from a property path at query time. Blocks with a `databook:id` are named `<doc>#<id>`, other segments by
+  content hash, so inserting a paragraph renames nothing around it.
+- **The round trip is canonical, not byte-exact.** LF line endings, one blank line between segments, header comments
+  in a fixed order, backtick fences. Every block's source and every prose passage come back unchanged, the form is a
+  fixed point, and a DataBook already in it (the 1,311-line wizard DataBook is) comes back byte for byte.
+  `parse_payloads` also yields each Turtle block as a derived named graph (TriG), ignored on the way back.
+- **Storing is replace, into a graph dedicated to the document.** The sequence is blank-node list cells, so merging a
+  document into a graph that holds it would make a second sequence (`from_rdf` refuses that, 422 on
+  `/databook/render`). `POST /databook/store` reads the graph first and writes only if it is empty or holds nothing but
+  this document; otherwise 409 `graph_not_dedicated` naming the foreign subjects, and nothing is written. It needs the
+  read grant (to look) and the replace grant (to write). The check and the write are not one transaction. Not done: a
+  holon graph role for DataBooks, so a document is stored by naming its graph, outside the holon catalog. The `dbk:`
+  and `lang:` namespaces are provisional constants in one place.
 
 ### 2026-12-07 (validation reports can be kept, in a graph of their own)
 
@@ -1221,6 +1246,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-07-b a hb:ReleaseNote ;
+    dcterms:date "2026-12-07"^^xsd:date ;
+    rdfs:label "DataBooks as RDF: prose and blocks of any language, in order, with a canonical round trip" ;
+    dcterms:description "holonbridge.databook_rdf parses a DataBook into frontmatter plus an ordered list of prose and fenced-block segments (any language, with databook:id, header comments and mode directives), describes it as RDF with the order held as an rdf:List, and renders it back. The round trip is a canonical form rather than byte-exact; sources and prose are preserved exactly. Routes /databook/to-rdf, /from-rdf, /store, /render and /sequence and five MCP tools. /store replaces a graph dedicated to the document and refuses (409) any graph holding other content, because merging a stored document twice would make a second sequence, which from_rdf refuses. Tested on rdflib, including a round trip of the 1,311-line wizard DataBook and a seeded fuzz, not on a live Fuseki." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pulls> .
 
 hb:release-2026-12-03-g a hb:ReleaseNote ;
     dcterms:date "2026-12-03"^^xsd:date ;
