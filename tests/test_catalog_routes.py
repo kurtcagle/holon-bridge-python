@@ -124,7 +124,7 @@ def test_create_mints_an_identity_and_declares_the_default_graphs(client):
     entry = create(client, label="To-Do")
     assert entry["slug"] == "todo" and entry["label"] == "To-Do" and entry["implicit"] is False
     assert entry["holon"].startswith("urn:holon:todo-")
-    assert {g["role"] for g in entry["graphs"]} == {"scene", "fluent", "event"}
+    assert {g["role"] for g in entry["graphs"]} == {"scene", "fluent", "event", "report"}
     assert graph_of(entry, "scene") == f"{entry['holon']}:g:scene:1"
     assert [s["source"] for s in entry["read_scope"]["scene"]] == ["own"]
 

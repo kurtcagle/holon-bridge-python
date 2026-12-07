@@ -483,6 +483,58 @@ async def validate_delta(
     return _delta_result(baseline, merged, merged_turtle)
 
 
+async def validate_stored(
+    client: FusekiClient,
+    conn: Conn,
+    *,
+    target_graphs: Sequence[str],
+    shapes_graph: "str | Sequence[str]",
+    context_graphs: Sequence[str] = (),
+) -> ValidationReport:
+    """Validate graphs as they stand in the store, with no payload.
+
+    This is the state check the gates ask ("is this valid now?"), as opposed
+    to :func:`validate_full` and :func:`validate_delta`, which preview a write.
+    A single target with no context is validated in place; otherwise the
+    targets (and any ``context_graphs``) are merged into a scratch graph first,
+    which is dropped afterwards -- nothing in the store is modified.
+
+    A target with nothing in it is an error rather than a clean report: asking
+    Jena to validate a graph it has never seen is a 404, and a report saying an
+    empty or misspelt graph "conforms" would be worse than the 404.
+    """
+    if fluree_shacl.is_fluree(conn):
+        raise ValueError("validating a stored graph is not supported on a Fluree store")
+    if isinstance(target_graphs, str) or not target_graphs:
+        raise ValueError("target_graphs must be a non-empty sequence of graph IRIs")
+    targets = _checked_context_graphs(target_graphs)
+    context_graphs = _checked_context_graphs(context_graphs)
+    shapes = await load_shapes(client, conn, shapes_graph)
+    if not shapes.strip():
+        raise ValueError(f"shapes graph <{shapes_label(shapes_graph)}> is empty or absent")
+    _reject_graph_crossing_constraints(shapes, shapes_label(shapes_graph))
+    for graph in targets:
+        if not await _graph_has_content(client, conn, graph):
+            raise ValueError(f"<{graph}> is empty or absent, so there is nothing to validate")
+
+    if len(targets) == 1 and not context_graphs:
+        return parse_report(
+            await client.shacl_validate(conn, target_graph=targets[0], shapes_turtle=shapes),
+            mode="stored",
+        )
+
+    scratch = _scratch_iri(conn)
+    try:
+        await client.drop_graph(conn, scratch)
+        for graph in targets:
+            await client.update(conn, f"ADD SILENT GRAPH <{graph}> TO <{scratch}>")
+        await _add_context(client, conn, scratch, context_graphs)
+        report = await client.shacl_validate(conn, target_graph=scratch, shapes_turtle=shapes)
+    finally:
+        await client.drop_graph(conn, scratch)
+    return parse_report(report, mode="stored")
+
+
 def _delta_result(
     baseline: ValidationReport, merged: ValidationReport, merged_turtle: str
 ) -> ValidationReport:

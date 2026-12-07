@@ -44,6 +44,7 @@ from .routes import (
     holon_routes,
     identity_admin,
     lifecycle as lifecycle_routes,
+    validation_reports as validation_report_routes,
     media,
     named_projections,
     named_queries,
@@ -150,6 +151,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(delegation.router)
     app.include_router(audit_routes.router)
     app.include_router(catalog_routes.router)
+    app.include_router(validation_report_routes.router)
     app.include_router(named_queries.router)
     app.include_router(named_projections.router)
     app.include_router(named_rules.router)

@@ -41,3 +41,54 @@ async def validate_turtle(
             "merge_context": merge_context,
         },
     )
+
+
+@mcp.tool()
+async def get_report_graph(holon: str | None = None) -> dict:
+    """Where a validation report for ``holon`` (IRI or slug) is stored.
+
+    A catalogued holon keeps its reports in its own ``report`` graph;
+    with no ``holon`` the answer is the dataset's
+    ``urn:{dataset}:validation-reports``. ``declared`` is false for a holon
+    created before the role existed -- add one with
+    ``add_holon_graph(holon, role='report')``. Writes nothing.
+    """
+    return await _call(
+        "GET", "/validation-report/location", params={"holon": holon} if holon else None
+    )
+
+
+@mcp.tool()
+async def record_validation_report(
+    target_graphs: list[str],
+    holon: str | None = None,
+    shapes_graph: str | list[str] | None = None,
+    context_graphs: list[str] | None = None,
+    merge_context: bool = False,
+) -> dict:
+    """Validate graphs as they stand in the store and keep the report.
+
+    Unlike ``validate_turtle`` (a preview of a write, nothing kept), this
+    checks the *current* state of ``target_graphs`` -- several are merged into
+    a scratch copy first, so data, a draft graph and a decision log are
+    validated as one body of data -- and appends the SHACL report to the
+    holon's report graph (see ``get_report_graph``). Reports are never
+    overwritten: "the current one" is the latest ``dcterms:created`` for a
+    validated graph and shapes graph. Returns the report IRI, the graph it was
+    written to, ``conforms`` and the violation and warning counts.
+
+    ``holon`` (IRI or slug) chooses the report graph, supplies the default
+    shapes (its own shape graphs and those it references) and limits which
+    graphs the request may name to its own scope. ``context_graphs`` are
+    merged read-only for shapes that need an ontology or taxonomy visible;
+    ``merge_context=True`` adds the dataset's own. Needs write access to the
+    report graph and read access to every graph named.
+    """
+    body: dict = {
+        "target_graphs": target_graphs,
+        "holon": holon,
+        "shapes_graph": shapes_graph,
+        "context_graphs": context_graphs or [],
+        "merge_context": merge_context,
+    }
+    return await _call("POST", "/validation-report", json_body=body)
