@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.55
+version: 1.0.56
 created: 2026-09-27
-updated: 2026-12-03
+updated: 2026-12-07
 author:
   - name: Kurt Cagle
     iri: https://holongraph.com/people/kurt-cagle
@@ -45,6 +45,32 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-07 (validation reports can be kept, in a graph of their own)
+
+- **A holon has a `report` graph role.** A catalogued holon now declares a report graph beside its scene, fluent and
+  event graphs (`holon:hasReportGraph`), so there is a defined place for the SHACL reports of its data. A new holon
+  gets one by default; a holon created earlier can add one with `add_holon_graph(holon, role="report")`. A dataset
+  with no catalogued holons uses a new dataset-wide graph, `urn:{dataset}:validation-reports` (graph role
+  `validation-reports`), which is also what the implicit root and `adopt` resolve to. Because a holon's read scope
+  covers its own graphs in every role, a query run against the holon sees its reports with no extra plumbing.
+- **`POST /validation-report` (`record_validation_report`) validates graphs as they stand and keeps the report.** It
+  takes `target_graphs` (several are merged into a scratch copy first, so data, a draft graph and a decision log are
+  checked as one body of data), an optional `holon`, `shapes_graph` (default: the holon's shape graphs, or
+  `urn:{dataset}:shacl`), `context_graphs` and `merge_context`. The report is appended to the holon's report graph as
+  a `sh:ValidationReport` typed `holon:StoredValidationReport`, with every node given an IRI (blank nodes stay only
+  for SHACL path expressions) and `dcterms:created`, `holon:validatedGraph`, `holon:shapesGraph`,
+  `holon:validatedHolon`, `holon:validatedBy` and violation and warning counts. Reports are append-only; "the current
+  one" is a query (`validation_report.LATEST_REPORT_QUERY`), never a flag. Needs write access to the report graph
+  (checked before validation starts) and read access to every graph named; with a holon, every graph named must lie
+  in its scope (400 `graph_outside_holon`).
+- **`GET /validation-report/location` (`get_report_graph`) says where a holon's reports go**, and whether it has
+  declared a report graph, without validating anything. A catalogued holon with no report graph is refused (409
+  `no_report_graph`) with the call that adds one, never silently redirected to the dataset-wide graph.
+- **Not done:** `POST /validate` and the write gate still return their report without keeping it; reports are not
+  pruned; the dataset's context shapes pack is not run for a stored report unless its shapes are named; Fluree
+  stores are refused (400). Verified against Fuseki 6.3.0 for the validate, merge and write path; the route itself is
+  tested against rdflib and pyshacl.
 
 ### 2026-12-03 (fluent state in evidence is refused, not diverted)
 
@@ -1583,6 +1609,12 @@ hb:release-2026-10-04-a a hb:ReleaseNote ;
     rdfs:label "find_delegation: fixed a Jena ARQ crash on the common zero-delegations case" ;
     dcterms:description "find_delegation 500'd against real Fuseki with ARQInternalErrorException: Peek iterator is already empty, on any dataset with no matching Delegation triples for the bound pattern -- the common case, hit via check_write/authorize_query for any identity with no grantsWrite. The rdflib test harness in tests/test_delegation*.py cannot see this; it's a Jena ARQ optimizer bug. Three independent SPARQL-level rewrites (merging two FILTER NOT EXISTS into one via UNION, merging delegatedGraph into the main predicate chain, VALUES instead of a FILTER equality on ?delegator) each fixed their own isolated case live against Fuseki but still crashed combined -- none composed. Fixed by replacing the one correlated query with the simplest possible candidate query (delegate + permission only) plus validity-window, revocation, delegator-status and target/delegator narrowing in Python instead of SPARQL. Verified against the real running service: an unprivileged write now returns a clean 403, not a 500; a real delegation lets the write through with correct attribution. Full test suite unchanged." ;
     rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/43> .
+
+hb:release-2026-12-07-a a hb:ReleaseNote ;
+    dcterms:date "2026-12-07"^^xsd:date ;
+    rdfs:label "Validation reports can be kept, in a report graph of their own" ;
+    dcterms:description "HOLON_ROLES gains report (holon:hasReportGraph; default for new holons) and GRAPH_ROLES gains validation-reports, the dataset-wide report graph used by the implicit root and adopt. POST /validation-report and the record_validation_report MCP tool validate target_graphs as stored (shacl.validate_stored; several graphs and any context graphs merge into a scratch copy that is dropped) and append the report to the holon's report graph (validation_report.resolve_report_graph) as an IRI-minted sh:ValidationReport typed holon:StoredValidationReport with created, validated graph, shapes graph, holon, person and counts. Append-only; latest is a query. GET /validation-report/location and get_report_graph say where reports go. 409 no_report_graph for a holon without one, 400 graph_outside_holon, write checked before validation, reads checked with authorize_query. Not done: /validate and the write gate do not store, no pruning, no context-pack run unless named, Fluree refused." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pulls> .
 ```
 
 hb:release-2026-10-27-a a hb:ReleaseNote ;
