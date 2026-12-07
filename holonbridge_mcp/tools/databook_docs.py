@@ -21,8 +21,8 @@ async def databook_to_rdf(
     ``mode=...`` directives.
 
     Returns ``rdf`` (Turtle), the ``doc_iri``, and a summary of the blocks. Store
-    it with ``push_turtle`` into a graph of its own (or replace the graph whole:
-    merging the same document twice adds a second sequence). The round trip
+    it with ``store_databook``, not ``push_turtle``: merging the same document twice
+    adds a second sequence. The round trip
     through ``rdf_to_databook`` is canonical rather than byte-exact: line endings,
     blank lines between segments and header-comment order are normalised;
     every block's source and every prose passage come back unchanged.
@@ -75,3 +75,21 @@ async def get_databook_sequence(graph: str, doc: str | None = None) -> dict:
     stored. Use it to find where a block sits without rendering the document.
     """
     return await _call("GET", "/databook/sequence", params={"graph": graph, "doc": doc})
+
+
+@mcp.tool()
+async def store_databook(databook: str, graph_iri: str, doc_iri: str | None = None) -> dict:
+    """Store a whole DataBook, prose and blocks in order, in a graph dedicated to it.
+
+    Replaces what the document left in ``graph_iri`` before, so storing an edited
+    version updates it in place. The graph must be empty or hold only this
+    document; if it holds anything else the call is refused (409, with the first
+    foreign subjects) and nothing is written. Needs the replace grant on the
+    graph. Read it back with ``render_stored_databook`` or list its segments with
+    ``get_databook_sequence``.
+    """
+    return await _call(
+        "POST",
+        "/databook/store",
+        json_body={"databook": databook, "graph_iri": graph_iri, "doc_iri": doc_iri},
+    )

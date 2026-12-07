@@ -550,6 +550,25 @@ SELECT ?segment ?type (COUNT(?before) - 1 AS ?index) WHERE {{
 """.format(dbk=DBK_NS)
 
 
+def foreign_subjects(graph: Graph, doc_iri: str) -> list[str]:
+    """Subjects in ``graph`` that are not part of the document ``doc_iri``.
+
+    A document's own triples have the document IRI, an IRI under its ``#`` base
+    (segments and their meta and directive nodes), or a blank node (list cells)
+    as subject. Anything else, or another ``dbk:DataBook``, is not its own.
+    Used to decide whether a graph is dedicated to one document and therefore
+    safe to replace whole.
+    """
+    base = doc_iri.split("#", 1)[0]
+    foreign = {
+        str(s)
+        for s in graph.subjects()
+        if isinstance(s, URIRef) and str(s) != base and not str(s).startswith(base + "#")
+    }
+    foreign |= {str(d) for d in documents(graph) if str(d) != doc_iri}
+    return sorted(foreign)
+
+
 def describe_query(doc_iri: str) -> str:
     """CONSTRUCT everything ``from_rdf`` reads for one document, including list cells."""
     return f"""\

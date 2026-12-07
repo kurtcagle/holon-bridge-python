@@ -226,3 +226,89 @@ def test_reads_go_through_the_read_acl_and_name_the_graph(client, store, monkeyp
 def test_unsafe_graph_iri_is_refused(client):
     r = client.get("/databook/render", params={"graph": "urn:a> } . DROP ALL #"})
     assert r.status_code == 400
+
+
+# --- storing ---------------------------------------------------------------------
+
+EDITED = BOOK.replace("Before the data.", "Before the data, now with an extra clause.")
+
+
+def put(client, text: str = BOOK, graph: str = GRAPH, **kw):
+    return client.post("/databook/store", json={"databook": text, "graph_iri": graph, **kw})
+
+
+def test_store_writes_the_document_and_it_reads_back(client, store):
+    r = put(client)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["doc_iri"] == DOC and body["replaced"] is False and body["segments"] == 5
+    assert client.get("/databook/render", params={"graph": GRAPH}).json()["databook"] == BOOK
+    seq = client.get("/databook/sequence", params={"graph": GRAPH}).json()["segments"]
+    assert [s["index"] for s in seq] == [0, 1, 2, 3, 4]
+
+
+def test_storing_an_edited_version_replaces_it_in_place(client, store):
+    put(client)
+    r = put(client, EDITED)
+    assert r.status_code == 200 and r.json()["replaced"] is True
+    stored_doc = client.get("/databook/render", params={"graph": GRAPH})
+    assert stored_doc.status_code == 200 and stored_doc.json()["databook"] == EDITED
+    assert len(list(store.graph(GRAPH).objects(URIRef(DOC), dr.DBK.sequence))) == 1
+
+
+def test_storing_the_same_document_twice_leaves_one_sequence(client, store):
+    put(client)
+    assert put(client).status_code == 200
+    assert len(list(store.graph(GRAPH).objects(URIRef(DOC), dr.DBK.sequence))) == 1
+    assert client.get("/databook/render", params={"graph": GRAPH}).status_code == 200
+
+
+def test_store_refuses_a_graph_holding_other_content_and_writes_nothing(client, store):
+    store.add_turtle(GRAPH, "<urn:ex:thing> <urn:ex:name> \"mine\" .")
+    r = put(client)
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["error"] == "graph_not_dedicated" and detail["foreign_subjects"] == ["urn:ex:thing"]
+    assert len(store.graph(GRAPH)) == 1
+
+
+def test_store_refuses_a_graph_holding_a_different_document(client, store):
+    stored(store, "Other.\n", doc_iri="urn:rt:other")
+    before = len(store.graph(GRAPH))
+    r = put(client)
+    assert r.status_code == 409
+    assert "urn:rt:other" in r.json()["detail"]["foreign_subjects"]
+    assert len(store.graph(GRAPH)) == before
+
+
+def test_store_needs_the_replace_grant(client, store):
+    store.admin = False
+    store.replace_grant = False
+    r = put(client)
+    assert r.status_code == 403
+    assert len(store.graph(GRAPH)) == 0
+
+
+def test_store_needs_read_access_to_look_first(client, store, monkeypatch):
+    async def deny(query_fn, holons, *, person, sparql_text, persona_of_graph):
+        return SimpleNamespace(allowed=False, reason="no read grant")
+
+    monkeypatch.setattr(databook_docs, "authorize_query", deny)
+    assert put(client).status_code == 403
+    assert len(store.graph(GRAPH)) == 0
+
+
+def test_store_treats_a_missing_graph_as_empty(client, store, monkeypatch):
+    from holonbridge.fuseki import FusekiError
+
+    async def missing(conn, graph_iri, **kw):
+        raise FusekiError(404, "no such graph")
+
+    monkeypatch.setattr(store, "get_graph", missing)
+    assert put(client).status_code == 200
+
+
+def test_store_refuses_an_unparseable_databook_and_an_unsafe_graph(client, store):
+    assert put(client, "```turtle\n<urn:a> <urn:b> <urn:c> .").status_code == 400
+    assert put(client, graph="urn:a> } . DROP ALL #").status_code == 400
+    assert len(store.graph(GRAPH)) == 0

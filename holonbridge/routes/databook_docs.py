@@ -13,10 +13,21 @@ has been written into a graph (push the Turtle ``to-rdf`` returns with
 apply the read rule ``GET /graph`` applies: ``acl.authorize_query`` on a probe
 naming the graph.
 
-Writing: store a document in a graph of its own, or replace it whole. The
-sequence is an ``rdf:List`` made of blank nodes, so merging the same document
-into a graph that already holds it adds a second list, and ``from_rdf`` refuses
-a document with two sequences rather than guess which is current.
+``POST /databook/store`` writes a document into a graph that is dedicated to
+it, replacing whatever the document left there before. The sequence is an
+``rdf:List`` made of blank nodes, so merging the same document into a graph that
+already holds it would add a second list (``from_rdf`` refuses a document with
+two sequences rather than guess which is current). Replacing is therefore the
+only write, and replacing is only safe where nothing else lives, so the route
+first reads the graph and refuses (409) unless it is empty or holds nothing but
+this document. It needs the replace grant on the graph, as ``mode=replace`` does
+everywhere else, and the read permission needed to look.
+
+CHANGED 2026-12-07: ``/databook/store`` added. The check and the write are two
+steps, not one transaction: a writer who adds unrelated triples to the graph
+between them has them replaced. The write itself runs under the bridge's
+per-dataset lock; the check does not, because the lock is taken inside
+``write_turtle_to_graph``.
 """
 
 from __future__ import annotations
@@ -31,8 +42,9 @@ from .. import audit
 from .. import databook_rdf as dr
 from .. import delegation as dg
 from ..acl import authorize_query, extract_graph_refs
-from ..deps import AnimusDep, ClientDep, ConnDep
+from ..deps import AnimusDep, ClientDep, ConnDep, SettingsDep
 from ..fuseki import FusekiError
+from ..ingest import write_turtle_to_graph
 
 router = APIRouter(prefix="/databook", tags=["databook"])
 
@@ -239,3 +251,85 @@ async def sequence(
     ]
     segments.sort(key=lambda s: s["index"])
     return {"doc_iri": doc_iri, "graph": safe_graph, "segments": segments}
+
+
+class StoreRequest(BaseModel):
+    databook: str = Field(..., min_length=1, max_length=MAX_DATABOOK_CHARS)
+    graph_iri: str = Field(
+        ...,
+        description=(
+            "A graph dedicated to this document. Empty, or holding only this document "
+            "(re-storing an edited version replaces it); anything else is a 409 and nothing "
+            "is written."
+        ),
+    )
+    doc_iri: str | None = Field(
+        default=None,
+        description="Default: the frontmatter id when it is an absolute IRI, else a content hash.",
+    )
+
+
+@router.post("/store")
+async def store(
+    body: StoreRequest,
+    conn: ConnDep,
+    client: ClientDep,
+    settings: SettingsDep,
+    animus: AnimusDep,
+) -> dict:
+    """Write a DataBook, whole and in order, into a graph dedicated to it (replace)."""
+    if animus.person is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="unresolved identity")
+    graph_iri = _safe(body.graph_iri)
+    doc_iri = _safe(body.doc_iri) if body.doc_iri else None
+    try:
+        described = dr.to_rdf(body.databook, doc_iri=doc_iri)
+    except dr.DataBookParseError as exc:
+        raise _bad(f"could not parse DataBook: {exc}") from exc
+    audit.annotate(graphs=[graph_iri])
+
+    await _authorise_read(conn, client, animus, graph_iri)
+    existing = Graph()
+    try:
+        existing.parse(data=await client.get_graph(conn, graph_iri), format="turtle")
+    except FusekiError as exc:
+        if exc.status != 404:  # a graph that does not exist yet is an empty one
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    foreign = dr.foreign_subjects(existing, described.doc_iri)
+    if foreign:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail={
+                "error": "graph_not_dedicated",
+                "message": (
+                    f"{graph_iri} holds content that is not {described.doc_iri}; "
+                    "name a graph of its own for this document"
+                ),
+                "foreign_subjects": foreign[:20],
+                "total": len(foreign),
+            },
+        )
+
+    try:
+        written = await write_turtle_to_graph(
+            turtle=described.graph.serialize(format="turtle"),
+            graph_iri=graph_iri,
+            mode="replace",
+            shapes_graph=None,
+            reduction_rule_id=None,
+            conn=conn,
+            client=client,
+            shacl_required=settings.shacl_required,
+            shacl_delta=settings.shacl_delta,
+            animus=animus,
+        )
+    except FusekiError as exc:
+        raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    return {
+        "doc_iri": described.doc_iri,
+        "graph": graph_iri,
+        "replaced": len(existing) > 0,
+        "triples": len(described.graph),
+        "segments": len(dr.parse(body.databook).segments),
+        "write": written,
+    }
