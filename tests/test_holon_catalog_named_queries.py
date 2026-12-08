@@ -660,3 +660,100 @@ async def test_mcp_without_a_holon_sends_what_it_always_did(monkeypatch):
     assert seen[1] == ("GET", "/named-query/q", None, None)
     assert "holon" not in seen[2][2] and "holon" not in seen[3][2]
     assert seen[4] == ("DELETE", "/named-query/q", None, None)
+
+
+# --- registering updates that take parameters ------------------------------------------
+
+TASKS = "urn:ex:g:tasks"
+PARAM_UPDATE = (
+    f"INSERT {{ GRAPH <{TASKS}> {{ ?t <urn:ex:title> ?title ; <urn:ex:dependsOn> {{{{target}}}} . }} }}\n"
+    "WHERE { BIND(IRI(CONCAT(\"urn:ex:task:\", STR({{id}}))) AS ?t) BIND(STR({{title}}) AS ?title) }"
+)
+PARAM_SPECS = [
+    {"name": "id", "required": True},
+    {"name": "title", "required": True},
+    {"name": "target", "datatype": "IRI", "required": True},
+]
+
+
+async def test_an_update_with_bare_placeholders_registers_and_runs(tmp_path):
+    store, _a, _b = await _world()
+    store.admin = True
+    http = _app(store, tmp_path)
+    resp = http.post(
+        "/named-query",
+        json={"id": "add-task", "sparql": PARAM_UPDATE, "params": PARAM_SPECS, "holon": "alpha"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["kind"] == "update"
+    run = http.post(
+        "/named-query/add-task/run",
+        json={
+            "holon": "alpha",
+            "params": {"id": "t1", "title": 'Say "hi"', "target": "urn:ex:task:t0"},
+        },
+    )
+    assert run.status_code == 200, run.text
+    graph = store.ds.graph(URIRef(TASKS))
+    assert (URIRef("urn:ex:task:t1"), URIRef("urn:ex:title"), Literal('Say "hi"')) in graph
+    assert (URIRef("urn:ex:task:t1"), URIRef("urn:ex:dependsOn"), URIRef("urn:ex:task:t0")) in graph
+
+
+async def test_a_parameterised_update_still_needs_write_access_to_its_graphs(tmp_path):
+    store, _a, _b = await _world()
+    store.admin = False
+    store.denied_write_graphs = {TASKS}
+    resp = _app(store, tmp_path).post(
+        "/named-query",
+        json={"id": "add-task", "sparql": PARAM_UPDATE, "params": PARAM_SPECS, "holon": "alpha"},
+    )
+    assert resp.status_code == 403 and TASKS in resp.json()["detail"]
+    assert not any("add-task" in u for u in store.updates)
+
+
+async def test_a_parameter_that_names_a_graph_is_refused_even_to_an_admin(tmp_path):
+    store, _a, _b = await _world()
+    store.admin = True
+    resp = _app(store, tmp_path).post(
+        "/named-query",
+        json={
+            "id": "anywhere",
+            "sparql": "INSERT DATA { GRAPH {{g}} { <urn:ex:s> <urn:ex:p> <urn:ex:o> } }",
+            "params": [{"name": "g", "datatype": "IRI"}],
+            "holon": "alpha",
+        },
+    )
+    assert resp.status_code == 403 and "supplies a graph name" in resp.json()["detail"]
+    assert not any("anywhere" in u for u in store.updates)
+
+
+async def test_an_update_whose_graph_is_a_variable_is_refused_even_to_an_admin(tmp_path):
+    store, _a, _b = await _world()
+    store.admin = True
+    resp = _app(store, tmp_path).post(
+        "/named-query",
+        json={
+            "id": "dynamic",
+            "sparql": (
+                "INSERT { GRAPH ?g { <urn:ex:s> <urn:ex:p> <urn:ex:o> } } "
+                f"WHERE {{ VALUES ?g {{ <{TASKS}> }} }}"
+            ),
+            "holon": "alpha",
+        },
+    )
+    assert resp.status_code == 403 and "name each graph" in resp.json()["detail"]
+
+
+async def test_a_quoted_placeholder_is_refused_with_a_hint(tmp_path):
+    store, _a, _b = await _world()
+    store.admin = True
+    resp = _app(store, tmp_path).post(
+        "/named-query",
+        json={
+            "id": "quoted",
+            "sparql": f'INSERT DATA {{ GRAPH <{TASKS}> {{ <urn:ex:s> <urn:ex:p> "{{{{x}}}}" }} }}',
+            "params": [{"name": "x"}],
+            "holon": "alpha",
+        },
+    )
+    assert resp.status_code == 403 and "write it bare" in resp.json()["detail"]

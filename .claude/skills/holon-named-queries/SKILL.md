@@ -417,13 +417,25 @@ actually touches, and it has to check harder for that reason:
 
 - Every registration needs `check_write` on the named-queries graph itself
   (installing anything at all is an ordinary content write).
-- A body that `classify()` calls an update *additionally* needs
-  `check_write` on every graph `extract_graph_refs` finds referenced in
-  it — the same check `routes/sparql.py`'s `_authorize_write` applies to a
-  raw `POST /sparql/update`. Without this, anyone who could write so much as
-  a label into the named-queries graph could install a query that clears
-  someone else's graph, runnable afterward by any Toolset member regardless
-  of their own grants.
+- A body that `classify()` calls an update *additionally* has to pass
+  `authorize_update` — the same check `routes/sparql.py`'s
+  `_authorize_write` applies to a raw `POST /sparql/update`: write access to
+  every graph it names, replace access for wholesale operations, admin for
+  default-graph writes, and no graph position that is a variable. Without
+  this, anyone who could write so much as a label into the named-queries
+  graph could install a query that clears someone else's graph, runnable
+  afterward by any Toolset member regardless of their own grants.
+- **Parameterised updates (since 2026-12-08):** the check parses the body
+  with each `{{placeholder}}` replaced by a stand-in of its declared
+  datatype, so write placeholders **bare**, exactly where the rendered term
+  belongs: `STR({{title}})`, `<urn:ex:p> {{target}}` with `target` declared
+  `IRI`. Never put one inside quotes (`"{{x}}"`) or angle brackets
+  (`<{{x}}>`) — substitution already renders a complete, escaped term, so a
+  quoted placeholder becomes `""x""` and the body is refused at
+  registration. A placeholder that supplies a graph name (`GRAPH {{g}}`) is
+  refused outright, admins included, because which graph it reaches is not
+  known until it runs. Before this date every update with a placeholder was
+  refused as unparseable.
 - Deletion needs `check_replace` instead of `check_write` — removing
   already-registered content is destructive, the same tier as
   `drop_pipeline`/`DELETE /graph`, not an ordinary append.

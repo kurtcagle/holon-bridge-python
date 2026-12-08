@@ -390,3 +390,21 @@ def test_comment_stripper_leaves_iris_and_literals_intact():
     assert "a # not a comment" in stripped
     assert "trailing comment" not in stripped
     assert "?n < 5" in stripped
+
+
+def test_stand_ins_take_the_shape_substitution_will_give_them():
+    from holonbridge.params import STAND_IN_NS, Parameter, substitute_stand_ins
+
+    declared = {
+        "g": Parameter("g", datatype="IRI"),
+        "d": Parameter("d", datatype="xsd:date"),
+        "n": Parameter("n", datatype="xsd:integer"),
+        "b": Parameter("b", datatype="xsd:boolean"),
+    }
+    out = substitute_stand_ins("{{g}} {{d}} {{n}} {{b}} {{s}}", declared)
+    assert out.sparql == (
+        f"<{STAND_IN_NS}g> \"2000-01-01\"^^<http://www.w3.org/2001/XMLSchema#date> "
+        "\"0\"^^<http://www.w3.org/2001/XMLSchema#integer> "
+        "\"0\"^^<http://www.w3.org/2001/XMLSchema#boolean> \"0\""
+    )
+    assert out.iris == frozenset({f"{STAND_IN_NS}g"}) and out.failed == []

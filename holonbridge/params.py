@@ -315,6 +315,67 @@ def placeholders(sparql: str) -> list[str]:
     return seen
 
 
+#: Namespace of the IRIs :func:`substitute_stand_ins` puts in IRI-typed
+#: placeholders. Nothing in a store lives here, so a stand-in that turns up as
+#: a graph reference can only mean a parameter supplies that graph's name.
+STAND_IN_NS = "urn:holonbridge:registration-stand-in:"
+
+# Tried in order for a non-IRI placeholder; the first that renders as the
+# declared datatype is used. With no datatype every one renders as a plain
+# string literal, exactly the shape a supplied value takes at run time.
+_STAND_IN_CANDIDATES = ("0", "2000-01-01T00:00:00Z", "2000-01-01", "true")
+
+
+@dataclass
+class StandIns:
+    sparql: str
+    iris: frozenset[str]
+    failed: list[str]
+
+
+def substitute_stand_ins(
+    sparql: str, declared: Mapping[str, Parameter] | None = None
+) -> StandIns:
+    """Replace every ``{{name}}`` with a stand-in term of its declared datatype.
+
+    Registration has to read an update's graph references before any value
+    exists, and a bare placeholder does not parse. Rendering each one as a
+    term of the same shape :func:`substitute_params` will produce at run time
+    gives the parser the query that will actually run, so the graphs it names
+    are the graphs it will touch. IRI-typed placeholders get an IRI under
+    :data:`STAND_IN_NS`, reported in ``iris`` so the caller can refuse a body
+    whose graph name comes from a parameter: what that graph will be is not
+    known until someone runs it. A placeholder whose datatype no stand-in can
+    satisfy is left in place (so the body still fails to parse, closed) and
+    reported in ``failed``.
+    """
+    declared = declared or {}
+    iris: set[str] = set()
+    failed: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        param = declared.get(name)
+        datatype = param.datatype if param else None
+        if is_iri_datatype(datatype):
+            iri = f"{STAND_IN_NS}{name}"
+            iris.add(iri)
+            return f"<{iri}>"
+        for candidate in _STAND_IN_CANDIDATES:
+            try:
+                return _render_term_core(candidate, datatype)
+            except ParameterError:
+                continue
+        failed.append(name)
+        return match.group(0)
+
+    return StandIns(
+        sparql=_PLACEHOLDER.sub(replace, sparql),
+        iris=frozenset(iris),
+        failed=sorted(set(failed)),
+    )
+
+
 # --- hquery: VALUES binding ---------------------------------------------------
 
 

@@ -66,9 +66,10 @@ Registration is gated more heavily than an ordinary registry write for
 exactly that reason: every registration requires ``check_write`` on the
 named-queries graph itself (installing *something* is an ordinary content
 write), but a body that ``classify()`` calls an update ADDITIONALLY
-requires ``check_write`` on every graph ``extract_graph_refs`` finds
-referenced in the body -- the same gate ``routes/sparql.py``'s
-``_authorize_write`` applies to a raw ``POST /sparql/update``. Once
+passes ``authorize_update`` -- the same gate ``routes/sparql.py``'s
+``_authorize_write`` applies to a raw ``POST /sparql/update`` -- with each
+``{{placeholder}}`` replaced by a stand-in of its declared datatype (see
+``_authorize_update_body_refs``, CHANGED 2026-12-08). Once
 installed, ``run_named_query`` gates invocation by Toolset reachability
 alone, not by the invoker's own graph-write grants, so if registration
 didn't check the referenced graphs, any caller who could write so much as
@@ -100,7 +101,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from ..acl import check_replace, check_write, extract_graph_refs
+from ..acl import analyse_graph_refs, authorize_update, check_replace, check_write
 from ..deps import AnimusDep, ClientDep, ConnDep, PersonasDep, RegistryDep
 from ..fuseki import FusekiError
 from ..holon_registry import RegistryView, registry_view
@@ -111,7 +112,13 @@ from ..named_queries import (
     load_holon_named_queries,
     load_named_queries,
 )
-from ..params import ParameterError, shacl_shape_for_query
+from ..params import (
+    STAND_IN_NS,
+    Parameter,
+    ParameterError,
+    shacl_shape_for_query,
+    substitute_stand_ins,
+)
 from ..sparql_kind import classify, form
 from ..toolset import bind_persona_param, resolve_reachable
 from ..turtle import literal
@@ -457,40 +464,85 @@ async def reload_named_queries(
 
 
 async def _authorize_update_body_refs(
-    sparql: str, conn: ConnDep, client: ClientDep, animus: AnimusDep
+    body: RegisterNamedQueryRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
 ) -> None:
-    """For a body that classifies as an update: require check_write on
-    every graph the body itself references, exactly like
-    routes/sparql.py's _authorize_write does for a raw POST
-    /sparql/update. See this module's docstring for why registration, not
-    just invocation, is where this has to be checked.
+    """For a body that classifies as an update: apply the gate a raw
+    ``POST /sparql/update`` gets (routes/sparql.py's _authorize_write, i.e.
+    :func:`authorize_update`) to the update as it will actually run. See this
+    module's docstring for why registration, not just invocation, is where
+    this has to be checked.
+
+    CHANGED 2026-12-08: an update that takes ``{{placeholder}}`` parameters
+    could not be registered at all. The check parsed the raw body, a bare
+    placeholder is not SPARQL, so every parameterised update was refused as
+    unparseable; quoting the placeholder to get past that made it register
+    and then break when run, because substitution renders a complete,
+    already-quoted term. The body is now parsed with each placeholder
+    replaced by a stand-in of its declared datatype
+    (:func:`params.substitute_stand_ins`), the same shape substitution
+    produces at run time. A placeholder that supplies a graph name is refused,
+    since which graph it reaches is not known until it runs.
+
+    Also from that date, the check is :func:`authorize_update` itself rather
+    than ``check_write`` over :func:`extract_graph_refs`. The older check saw
+    only fixed graph IRIs, so an update whose graph came from a variable
+    (``INSERT { GRAPH ?g ... } WHERE { VALUES ?g { <g> } }``) reported no
+    graphs and registered unchecked, to run later with no check at all. It is
+    now refused, as it is on the raw update route; wholesale operations need
+    replace access and default-graph writes are admin-only, as there.
     """
-    refs = extract_graph_refs(sparql)
-    if refs is None:
+    declared = {
+        p.name: Parameter(name=p.name, datatype=p.datatype, default=p.default)
+        for p in body.params
+    }
+    stand_ins = substitute_stand_ins(body.sparql, declared)
+    if stand_ins.failed:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail=(
+                "sparql could not be parsed for graph references; denied, not "
+                "assumed safe (no stand-in value fits the declared datatype of "
+                f"{', '.join(stand_ins.failed)})"
+            ),
+        )
+
+    analysis = analyse_graph_refs(stand_ins.sparql)
+    if analysis is None:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             detail=(
                 "sparql could not be parsed for graph references; denied, not "
                 "assumed safe (an update-form named query requires write "
-                "access to every graph it touches, checked at registration)"
+                "access to every graph it touches, checked at registration). "
+                "Each {{placeholder}} is replaced by a complete term when the "
+                "query runs, a quoted literal or, for an IRI datatype, <iri>: "
+                "write it bare, not inside quotes or angle brackets"
+            ),
+        )
+
+    from_params = sorted(analysis.all_refs & stand_ins.iris)
+    if from_params:
+        names = ", ".join(iri[len(STAND_IN_NS):] for iri in from_params)
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"a parameter ({names}) supplies a graph name; which graph the "
+                "update reaches would not be known until it runs, so it cannot "
+                "be checked at registration. Name each graph explicitly"
             ),
         )
 
     async def query_fn(q: str) -> dict:
         return await client.select(conn, q)
 
-    for graph_iri in refs:
-        decision = await check_write(
-            query_fn, conn.holons_graph, person=animus.person, target=graph_iri
+    decision = await authorize_update(
+        query_fn, conn.holons_graph, person=animus.person, sparql_text=stand_ins.sparql
+    )
+    if not decision.allowed:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail=f"{decision.reason} (referenced by the sparql body)",
         )
-        if not decision.allowed:
-            raise HTTPException(
-                status.HTTP_403_FORBIDDEN,
-                detail=(
-                    f"{decision.reason} (graph: {graph_iri}, referenced by "
-                    "the sparql body)"
-                ),
-            )
 
 
 def _render_registration_turtle(
@@ -600,7 +652,7 @@ async def register_named_query(
         )
 
     if classify(body.sparql) == "update":
-        await _authorize_update_body_refs(body.sparql, conn, client, animus)
+        await _authorize_update_body_refs(body, conn, client, animus)
 
     registered_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     insert_body = _render_registration_turtle(body, registered_at, node_iri)
