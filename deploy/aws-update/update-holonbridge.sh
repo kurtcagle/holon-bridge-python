@@ -29,6 +29,8 @@
 #
 # Assumptions (override with environment variables):
 #   INSTALL_DIR   /opt/holon-bridge-python   (as built by build-holonbridge-ubuntu.sh)
+#   VENV          found from the units' ExecStart, else INSTALL_DIR/.venv,
+#                 else /opt/holon-venv; checked for pip before anything changes
 #   BRIDGE_UNIT   holonbridge.service        (REST layer,  /health on HOLONBRIDGE_PORT)
 #   MCP_UNIT      holonbridge-mcp.service    (MCP layer,   /mcp on MCP_PORT)
 #   A unit that does not exist is skipped, and at least one must exist.
@@ -45,7 +47,7 @@ RESTARTED="false"   # set once the first service restart has been issued
 main() {
   # --- configuration --------------------------------------------------------
   INSTALL_DIR="${INSTALL_DIR:-/opt/holon-bridge-python}"
-  VENV="${VENV:-$INSTALL_DIR/.venv}"
+  VENV="${VENV:-}"                      # empty: found from the running units (see resolve_venv)
   REMOTE="${REMOTE:-origin}"
   EXTRAS="${HOLONBRIDGE_EXTRAS:-mcp,shacl,dev}"
   BRIDGE_UNIT="${BRIDGE_UNIT:-holonbridge.service}"
@@ -125,6 +127,7 @@ main() {
   BRIDGE_PORT="${HOLONBRIDGE_PORT:-$(read_env HOLONBRIDGE_PORT)}"; BRIDGE_PORT="${BRIDGE_PORT:-3031}"
   MCP_PORT="${MCP_PORT:-$(read_env MCP_PORT)}";                     MCP_PORT="${MCP_PORT:-3032}"
   PUBLIC_URL="${MCP_PUBLIC_URL:-$(read_env MCP_PUBLIC_URL)}"
+  resolve_venv || return 1
 
   # --- where we are, where we are going -------------------------------------
   local cur_rev cur_branch
@@ -235,6 +238,37 @@ warn() { echo "[update-holonbridge] WARNING: $*" >&2; }
 short(){ echo "${1:0:9}"; }
 as_owner() { "${AS_OWNER[@]}" "$@"; }
 git_o()    { as_owner git -C "$INSTALL_DIR" "$@"; }
+
+# Which venv the services really run from. In order: VENV if set; the venv
+# holding the executable in a unit's ExecStart (what systemd actually runs);
+# INSTALL_DIR/.venv (what build-holonbridge-ubuntu.sh makes); /opt/holon-venv.
+# Fails before anything changes if the chosen venv has no pip, so a wrong
+# guess can never leave a half-done checkout behind.
+resolve_venv() {
+  local source="VENV" cand="" u exe dir
+  if [[ -z "$VENV" ]]; then
+    for u in "${UNITS[@]}"; do
+      exe="$("${SYSTEMCTL[@]}" show -p ExecStart --value "$u" 2>/dev/null \
+             | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)"
+      [[ -n "$exe" ]] || continue
+      dir="$(dirname "$exe")"
+      if [[ -x "$dir/pip" && -x "$dir/python" ]]; then
+        cand="$(dirname "$dir")"; source="unit $u"; break
+      fi
+    done
+    if [[ -z "$cand" ]]; then
+      for dir in "$INSTALL_DIR/.venv" /opt/holon-venv; do
+        if [[ -x "$dir/bin/pip" ]]; then cand="$dir"; source="default"; break; fi
+      done
+    fi
+    VENV="${cand:-$INSTALL_DIR/.venv}"
+  fi
+  if [[ ! -x "$VENV/bin/pip" ]]; then
+    echo "ERROR: no pip at $VENV/bin/pip (venv from $source). Set VENV to the venv the services run from." >&2
+    return 1
+  fi
+  log "Venv    : $VENV  (from $source)"
+}
 
 read_env() {  # $1 = key; prints the value from INSTALL_DIR/.env (unquoted) or nothing
   local f="$INSTALL_DIR/.env"; [[ -f "$f" ]] || return 0

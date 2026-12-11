@@ -51,8 +51,10 @@ After a rollback the log says so, `history.log` records it, and the exit code is
 
 ## Assumptions to confirm on the host
 
-* The checkout is `/opt/holon-bridge-python` with a venv in `.venv` (what
-  `scripts/build-holonbridge-ubuntu.sh` makes). Override with `--env INSTALL_DIR=...`.
+* The checkout is `/opt/holon-bridge-python`. The venv is the one the units actually run: the
+  updater reads it from each unit's `ExecStart`, and otherwise tries `.venv` in the checkout and
+  then `/opt/holon-venv`. It stops before changing anything if that venv has no `pip`. Override
+  with `--env VENV=...`, and the checkout with `--env INSTALL_DIR=...`.
 * The units are `holonbridge.service` (REST, port 3031) and `holonbridge-mcp.service` (MCP, port
   3032). A unit that does not exist is skipped with a warning, so a single-unit setup also works.
   Check with `systemctl list-units 'holon*'`. Ports come from `HOLONBRIDGE_PORT` and `MCP_PORT` in `.env`.
