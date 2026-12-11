@@ -73,7 +73,10 @@ async def set_endpoint(name: str) -> dict:
 
 @mcp.tool()
 async def sparql_select(
-    query: str, graph: str | None = None, holon: str | None = None
+    query: str,
+    graph: str | None = None,
+    holon: str | None = None,
+    dataset: str | None = None,
 ) -> dict:
     """Run a SPARQL SELECT or ASK. Returns SPARQL JSON results.
 
@@ -81,11 +84,16 @@ async def sparql_select(
     holon alone: its own graphs and the graphs it references. A query naming no
     graph reads their merge, and ``GRAPH <g>`` over any other graph matches
     nothing. Fuseki only.
+
+    ``dataset`` (optional) sends this one call to the named dataset, ahead of
+    your saved ``switch_dataset`` choice, without changing that choice. The
+    bridge checks your access to the dataset you name, as for any call.
     """
     body: dict = {"query": query, "graph": graph}
     if holon is not None:
         body["holon"] = holon
-    return await _call("POST", "/sparql/select", json_body=body)
+    with session.dataset_for_call(dataset):
+        return await _call("POST", "/sparql/select", json_body=body)
 
 
 @mcp.tool()
@@ -123,9 +131,15 @@ async def sparql_construct(
 
 
 @mcp.tool()
-async def sparql_update(update: str) -> dict:
-    """Run a SPARQL UPDATE (INSERT DATA, DELETE, CLEAR, DROP, COPY)."""
-    return await _call("POST", "/sparql/update", json_body={"update": update})
+async def sparql_update(update: str, dataset: str | None = None) -> dict:
+    """Run a SPARQL UPDATE (INSERT DATA, DELETE, CLEAR, DROP, COPY).
+
+    ``dataset`` (optional) sends this one call to the named dataset, ahead of
+    your saved ``switch_dataset`` choice, without changing that choice. The
+    bridge checks your access to the dataset you name, as for any call.
+    """
+    with session.dataset_for_call(dataset):
+        return await _call("POST", "/sparql/update", json_body={"update": update})
 
 
 @mcp.tool()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .. import session
 from ..session import mcp, _call
 
 
@@ -13,6 +14,7 @@ async def validate_turtle(
     mode: str = "auto",
     context: bool = True,
     merge_context: bool = False,
+    dataset: str | None = None,
 ) -> dict:
     """Validate Turtle against a shapes graph already in the store.
 
@@ -28,19 +30,24 @@ async def validate_turtle(
     validates the named ``shapes_graph`` against the target with the ontology
     merged in -- for trying a context pack before it is installed. Which
     graphs are merged is the dataset's choice; a request cannot name others.
+
+    ``dataset`` (optional) sends this one call to the named dataset, ahead of
+    your saved ``switch_dataset`` choice, without changing that choice. The
+    bridge checks your access to the dataset you name, as for any call.
     """
-    return await _call(
-        "POST",
-        "/validate",
-        json_body={
-            "turtle": turtle,
-            "shapes_graph": shapes_graph,
-            "target_graph": target_graph,
-            "mode": mode,
-            "context": context,
-            "merge_context": merge_context,
-        },
-    )
+    with session.dataset_for_call(dataset):
+        return await _call(
+            "POST",
+            "/validate",
+            json_body={
+                "turtle": turtle,
+                "shapes_graph": shapes_graph,
+                "target_graph": target_graph,
+                "mode": mode,
+                "context": context,
+                "merge_context": merge_context,
+            },
+        )
 
 
 @mcp.tool()
