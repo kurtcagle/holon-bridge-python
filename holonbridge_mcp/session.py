@@ -50,7 +50,9 @@ from __future__ import annotations
 import logging
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -421,11 +423,67 @@ def _transport_security():
 mcp = FastMCP("holonbridge", transport_security=_transport_security())
 
 
+# --------------------------------------------------------------------------
+# Per-call dataset (CHANGED 2026-12-11). A few tools take an optional
+# ``dataset`` argument so a caller -- the Holonicon review page was the first --
+# can name the dataset it means on each call instead of relying on whatever
+# the identity last passed to ``switch_dataset``. Order of priority for one
+# request: the call's own ``dataset`` argument, then the identity's saved
+# override, then the bank's dataset on the server. The argument only sets
+# ``X-Dataset-Override`` for that one request and never touches the saved
+# choice, so a page naming ``hcg`` does not move the same person's other
+# sessions. The bridge resolves and authorises every request against the
+# dataset in that header (``deps.require_conn`` / ``require_animus``), so a
+# named dataset gets exactly the checks a switched one does.
+# --------------------------------------------------------------------------
+
+_call_dataset: ContextVar[str] = ContextVar("holonbridge_call_dataset", default="")
+
+#: Same rule the bridge applies in ``conn._assert_safe_dataset``, checked here
+#: too so a bad name fails with a clear message before any request is made.
+_DATASET_NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def check_dataset_arg(dataset: str | None) -> str:
+    """Normalise a tool's optional ``dataset`` argument.
+
+    ``None`` or blank means "not named" and returns ``""``. Anything else must
+    be a legal dataset name, or this raises ``ValueError``.
+    """
+    if dataset is None:
+        return ""
+    name = dataset.strip()
+    if not name:
+        return ""
+    if not _DATASET_NAME.match(name):
+        raise ValueError(
+            "dataset may contain only letters, digits, hyphen, underscore and dot "
+            "(1-128 characters)"
+        )
+    return name
+
+
+@contextmanager
+def dataset_for_call(dataset: str | None) -> Iterator[str]:
+    """Send every request made inside the block to ``dataset``, if one is
+    named; otherwise change nothing. Yields the dataset name used ("" when
+    none was named)."""
+    name = check_dataset_arg(dataset)
+    if not name:
+        yield ""
+        return
+    token = _call_dataset.set(name)
+    try:
+        yield name
+    finally:
+        _call_dataset.reset(token)
+
+
 def _headers() -> dict[str, str]:
     headers = {"Accept": "application/json"}
     if BEARER:
         headers["Authorization"] = f"Bearer {BEARER}"
-    override = current_dataset_override()
+    override = _call_dataset.get() or current_dataset_override()
     if override:
         headers["X-Dataset-Override"] = override
     login = current_github_login.get()

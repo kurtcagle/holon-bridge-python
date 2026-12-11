@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+from .. import session
 from ..session import mcp, _call
 
 
 @mcp.tool()
-async def whoami() -> dict:
+async def whoami(dataset: str | None = None) -> dict:
     """Which Person the bridge resolved this session's credential as.
 
     Requires nothing beyond a resolved identity -- no grant on anything.
@@ -23,8 +24,13 @@ async def whoami() -> dict:
     True and your impersonation target while an admin ``act_as`` override
     is active on this credential, otherwise False with real_person equal
     to your own resolved person. See ``act_as``.
+
+    ``dataset`` (optional) answers for the named dataset instead of your saved
+    ``switch_dataset`` choice, without changing that choice; your Person
+    record, roles and persona are per dataset.
     """
-    return await _call("GET", "/whoami")
+    with session.dataset_for_call(dataset):
+        return await _call("GET", "/whoami")
 
 
 @mcp.tool()
