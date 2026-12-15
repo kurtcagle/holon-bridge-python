@@ -36,6 +36,7 @@ from ..databook import DataBook
 from ..deps import AnimusDep, BanksDep, ClientDep, ConnDep, PersonasDep, SettingsDep
 from ..fuseki import FusekiError
 from ..holon import PROJECTION_MODES, AsOfUnsupportedError, get_holon
+from ..holon_holder import resolve_holder
 from ..ingest import write_turtle_to_graph
 from ..persona_scope import SCOPED_ROLES, resolve_scope_graphs
 from ..jsonld import json_ld_to_turtle
@@ -115,12 +116,23 @@ async def holon(
     # A holon with a catalog entry is read from its own and referenced graphs;
     # anything else (and every dataset without a catalog) takes the dataset-wide
     # path it always did. The graphs come from the catalog, never the request.
+    #
+    # A resource that is not catalogued itself but lives in one catalogued holon's
+    # own scene graphs (a to-do holon's task, say) is read from that holon's graphs
+    # too, so its state and its parts (sub-properties of holon:isPartOf, such as
+    # chloe:subtaskOf) show. It keeps its own IRI; the holder is reported as
+    # ``heldBy``. See ``holon_holder.resolve_holder`` for the exact rule.
+    held = False
     try:
         entry = await hc.resolve(client, conn, iri)
+        if entry is None:
+            entry = await resolve_holder(client, conn, iri)
+            held = entry is not None
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
     if entry is not None:
-        iri = entry.holon
+        if not held:
+            iri = entry.holon
         # A restricted holon is read only by someone it has granted, an administrator,
         # or a holder of a read delegation naming the graph. Gated on the caller
         # themselves, whoever they are reading on behalf of.
@@ -199,6 +211,10 @@ async def holon(
             include_tombstoned=include_tombstoned,
             holon_graphs=entry,
         )
+        if held and entry is not None:
+            # The graph and catalog blocks describe the holder, not a catalog
+            # entry of this resource's own.
+            book.frontmatter["heldBy"] = entry.holon
     except AsOfUnsupportedError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except FusekiError as exc:
