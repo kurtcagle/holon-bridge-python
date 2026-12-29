@@ -38,6 +38,14 @@ turns both away before the text gets to Oxigraph.
 **Threads.** pyoxigraph calls block, so they run in a small pool of their own: a slow query can
 use up this pool but not the one the rest of the bridge uses. A query cannot be cancelled once
 it has started, only abandoned, which is one reason the route admits administrators only.
+
+**The size of a store** is needed on every update, for the limit and for the answer, and Oxigraph
+finds it by scanning everything. So it is counted once after the store opens and then kept up to
+date. It is always exact, never an estimate: where the effect of an operation on it cannot be
+worked out beforehand (:func:`data_quads` says when it can), it is forgotten and counted again.
+
+**Timings.** Each call logs how long it waited and how long it worked, with sizes. The line never
+holds SPARQL, graph names, triples or whose store it was.
 """
 
 from __future__ import annotations
@@ -146,35 +154,48 @@ class Owner:
 
 _NAMES = re.compile(r"[?$]\w+|[\w-]*:(?:[\w%-]|\\.|:)*")
 _EGRESS = re.compile(r"SERVICE|LOAD", re.IGNORECASE)
+# What stands in for a token in an outline. Outside strings and IRIs, none is legal SPARQL.
+_IRI, _STRING, _NAME, _BLOCK = "\x01", "\x02", "\x03", "\x04"
 
 
-def refuse_egress(sparql: str) -> None:
-    """Refuse SPARQL that would make Oxigraph fetch something (``SERVICE``, ``LOAD``).
+def _outline(sparql: str) -> str:
+    """The text with IRIs, strings, names and variables blanked out, and comments removed.
 
-    Strings, IRIs, comments, variables and prefixed names are removed first, so
-    ``?service``, ``ex:LOAD`` and ``"load"`` pass. What is left is keywords, numbers and
-    punctuation, where either word can only be the operation, whatever it is glued to
-    (``}SERVICE<...>``, ``1SERVICE``). Errs towards refusing."""
+    What is left is keywords, numbers and punctuation, each where it was in the original."""
     kept: list[str] = []
     i = 0
     while i < len(sparql):
         ch = sparql[i]
         if ch == "#":
             end = sparql.find("\n", i)
-            i = len(sparql) if end == -1 else end
+            end = len(sparql) if end == -1 else end
+            kept.append(" " * (end - i))
+            i = end
             continue
         if ch == "<" and _is_iri_start(sparql, i):
-            i = sparql.index(">", i) + 1
-            kept.append(" ")
+            end = sparql.index(">", i) + 1
+            kept.append(_IRI * (end - i))
+            i = end
             continue
         quote = next((d for d in _STRING_DELIMITERS if sparql.startswith(d, i)), None)
         if quote:
-            i = _end_of_string(sparql, i + len(quote), quote)
-            kept.append(" ")
+            end = _end_of_string(sparql, i + len(quote), quote)
+            kept.append(_STRING * (end - i))
+            i = end
             continue
         kept.append(ch)
         i += 1
-    found = _EGRESS.search(_NAMES.sub(" ", "".join(kept)))
+    return _NAMES.sub(lambda m: _NAME * len(m[0]), "".join(kept))
+
+
+def refuse_egress(sparql: str) -> str:
+    """Refuse SPARQL that would make Oxigraph fetch something (``SERVICE``, ``LOAD``).
+
+    Looks at the outline only, so ``?service``, ``ex:LOAD`` and ``"load"`` pass, and either word
+    can only be the operation, whatever it is glued to (``}SERVICE<...>``, ``1SERVICE``). Errs
+    towards refusing. Returns the outline, for :func:`data_quads`."""
+    outline = _outline(sparql)
+    found = _EGRESS.search(outline)
     if found:
         raise WorkingStoreError(
             400,
@@ -182,6 +203,52 @@ def refuse_egress(sparql: str) -> None:
             f"{found.group(0).upper()} is not allowed in a working store: it would make the "
             "bridge fetch an address. Copy the graph in instead",
         )
+    return outline
+
+
+# --- what an update will do to the size of a store -------------------------------------------
+
+_VERB = re.compile(r"INSERT|DELETE", re.IGNORECASE)
+_DATA_ONLY = re.compile(
+    rf"\s*(?:(?:PREFIX\s*{_NAME}+\s*{_IRI}+\s*|BASE\s*{_IRI}+\s*|VERSION\s*{_STRING}+\s*)*"
+    rf"(?:INSERT|DELETE)\s+DATA\s*{_BLOCK}+\s*(?:;\s*|\Z))+",
+    re.IGNORECASE,
+)
+_NESTING: Final = 8
+
+
+def data_quads(sparql: str, outline: str) -> tuple[bool, ox.Store] | None:
+    """The quads an update names, and whether it inserts them, if naming them is all it does.
+
+    That is any number of ``INSERT DATA``, or any number of ``DELETE DATA``. Such an update
+    changes the size of a store by how many of its quads are new, or present, which takes a
+    lookup for each. ``None`` for anything else (a ``WHERE``, ``CLEAR``, ``MOVE``, the two verbs
+    mixed) and for anything in doubt. The text has to match as a whole, so an operation that is
+    not recognised cannot go unnoticed.
+
+    Oxigraph reads the quads itself, by running the text on an empty store, so they are in the
+    form it stores and two spellings of one number count once."""
+    if "\r" in sparql.replace("\r\n", ""):
+        return None  # an unusual line ending: count instead
+    for _ in range(_NESTING):
+        outline, more = re.subn(r"\{[^{}]*\}", lambda m: _BLOCK * len(m[0]), outline)
+        if not more:
+            break
+    if not _DATA_ONLY.fullmatch(outline):
+        return None
+    verbs = list(_VERB.finditer(outline))
+    inserts = verbs[0][0].upper() == "INSERT"
+    if any((v[0].upper() == "INSERT") != inserts for v in verbs):
+        return None
+    if not inserts:
+        for v in verbs:  # the outline keeps every position
+            sparql = f"{sparql[: v.start()]}INSERT{sparql[v.end() :]}"
+    named = _ox().Store()
+    try:
+        named.update(sparql)
+    except (SyntaxError, ValueError, OSError, RuntimeError):
+        return None  # the real run says what is wrong with it
+    return inserts, named
 
 
 # --- triples ---------------------------------------------------------------------------------
@@ -388,6 +455,8 @@ class WorkingStore:
         self._db: ox.Store | None = None
         self._meta: _Meta | None = None
         self._pushing: tuple[str, float] | None = None  # graph, and when the hold lapses
+        self._size: int | None = None  # triples in the store; None until counted
+        self.rows: int | None = None  # rows the last query returned, for the log
 
     # -- files --
 
@@ -397,7 +466,7 @@ class WorkingStore:
 
     def close(self) -> None:
         """Drop the handle; pyoxigraph releases the directory lock with the last reference."""
-        self._db = None
+        self._db = self._size = None
 
     def exists(self) -> bool:
         return self.directory.is_dir()
@@ -421,6 +490,24 @@ class WorkingStore:
                     f"another bridge may be using it ({exc})",
                 ) from exc
         return self._db
+
+    @property
+    def known_size(self) -> int | None:
+        """Triples in the store if that is known already. Never counts."""
+        return self._size
+
+    def _total(self) -> int:
+        """Triples in the store. Exact; scans it only if the size is not known.
+
+        Whatever changes the store sets ``_size`` to ``None`` first and to the new size once the
+        change is in, so a failure in between leads to a fresh count and not a wrong one."""
+        if self._size is None:
+            self._size = len(self._store())
+        return self._size
+
+    def _graph_size(self, target: ox.NamedNode) -> int:
+        found = self._store().query(f"SELECT (COUNT(*) AS ?n) {{ GRAPH {target} {{ ?s ?p ?o }} }}")
+        return int(next(found)["n"].value)
 
     @property
     def _meta_path(self) -> Path:
@@ -558,7 +645,8 @@ class WorkingStore:
                 f"<{graph}> has {len(triples)} triples; a working copy may hold {self.max_copy}",
             )
         old = meta.copies.get(graph)
-        if len(db) + len(triples) - (old or {}).get("triples", 0) > self.max_total:
+        size = self._total()
+        if size + len(triples) - (old or {}).get("triples", 0) > self.max_total:
             raise self._full()
         name = f"{uuid.uuid4().hex}.nt.gz"
         with gzip.open(self._base_path(name), "wt", encoding="utf-8", compresslevel=3) as fh:
@@ -576,12 +664,16 @@ class WorkingStore:
         meta.copies[graph] = record
         self._save_meta()
         target = _node(graph)
+        others = size - self._graph_size(target)
+        self._size = None
         if old:
             db.clear_graph(target)
         db.add_graph(target)
         db.bulk_extend(
             ox.Quad(t.subject, t.predicate, t.object, target) for t in triples.values()
         )
+        # Counted, not len(triples): two of them can share one stored form ("1" and "01").
+        self._size = others + self._graph_size(target)
         record["state"] = "ready"
         self._save_meta()
         if old:
@@ -668,7 +760,9 @@ class WorkingStore:
                     for record in meta.copies.values():
                         record["state"] = "loading"
                     self._save_meta()
+                    self._size = None
                     self._store().clear()
+                    self._size = 0
                     meta.copies.clear()
                     meta.counts["discarded"] += copies
                     self._save_meta()
@@ -681,14 +775,14 @@ class WorkingStore:
             if record is None:
                 if not db.contains_named_graph(target):
                     raise WorkingStoreError(404, "no_such_graph", f"no <{graph}> in this store")
-                db.remove_graph(target)
+                self._remove_graph(target)
                 return {"discarded": graph, "private": True}
             lost = self._changes(graph) if record["state"] == "ready" else None
             # Graph first: a crash now leaves a record of a missing graph, and "loading"
             # stops that from ever being read as "delete everything".
             record["state"] = "loading"
             self._save_meta()
-            db.remove_graph(target)
+            self._remove_graph(target)
             del meta.copies[graph]
             meta.counts["discarded"] += 1
             meta.counts["discardedWithChanges"] += bool(lost)
@@ -702,6 +796,12 @@ class WorkingStore:
                     "removed": len(lost.removed) if lost else 0,
                 },
             }
+
+    def _remove_graph(self, target: ox.NamedNode) -> None:
+        left = None if self._size is None else self._size - self._graph_size(target)
+        self._size = None
+        self._store().remove_graph(target)
+        self._size = left
 
     def _visible(self, hidden: frozenset[str]) -> list[Any]:
         """Graphs a query may see. An incomplete copy is left out: half a graph gives
@@ -733,6 +833,7 @@ class WorkingStore:
                 raise WorkingStoreError(400, "query_failed", str(exc)) from exc
             truncated = len(rows) > limit
             rows = rows[:limit]
+            self.rows = len(rows)
             if isinstance(result, ox.QueryTriples):
                 turtle = ox.serialize(rows, format=ox.RdfFormat.TURTLE).decode()
                 return {"turtle": turtle, "triples": len(rows), "truncated": truncated}
@@ -747,8 +848,10 @@ class WorkingStore:
             }
 
     def update(self, sparql: str, *, hidden: frozenset[str]) -> dict[str, Any]:
-        """Run an update. Transactional: it applies whole or not at all."""
-        refuse_egress(sparql)
+        """Run an update. Transactional: it applies whole or not at all.
+
+        The limit is checked against the size before it runs, so one update can go past it."""
+        outline = refuse_egress(sparql)
         with self.lock:
             self._not_pushing()
             if hidden:
@@ -761,13 +864,24 @@ class WorkingStore:
                     f"{', '.join(sorted(hidden))}. Discard them before changing anything",
                 )
             db = self._store()
-            if len(db) >= self.max_total:
+            before = self._total()
+            if before >= self.max_total:
                 raise self._full()
+            after = None
+            data = data_quads(sparql, outline)
+            if data:
+                inserts, named = data
+                present = sum(1 for quad in named if quad in db)
+                after = before + len(named) - present if inserts else before - present
+            self._size = None
             try:
                 db.update(sparql)
             except (SyntaxError, ValueError, OSError, RuntimeError) as exc:
+                if isinstance(exc, SyntaxError):
+                    self._size = before  # it never started
                 raise WorkingStoreError(400, "update_failed", str(exc)) from exc
-            return {"ok": True, "triples": len(db)}
+            self._size = after
+            return {"ok": True, "triples": self._total()}
 
     def describe(self, *, hidden: frozenset[str]) -> dict[str, Any]:
         """What is in the store. Does not create one."""
@@ -829,6 +943,35 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
 # --- all of them -----------------------------------------------------------------------------
 
 
+def _log_call(
+    op: str,
+    result: str,
+    submitted: float,
+    started: float,
+    locked: float,
+    done: float | None = None,
+    size: int | None = None,
+    rows: int | None = None,
+) -> None:
+    """One line per call. ``pool_ms`` is the wait for a free worker, ``lock_ms`` the wait for an
+    earlier call on the same store, ``work_ms`` the work itself. ``-`` is not known or not
+    applicable; a store's size is unknown until something needs it."""
+
+    def shown(value: Any) -> Any:
+        return "-" if value is None else value
+
+    log.info(
+        "working-store op=%s result=%s pool_ms=%.1f lock_ms=%.1f work_ms=%.1f triples=%s rows=%s",
+        op,
+        result,
+        (started - submitted) * 1000,
+        (locked - started) * 1000,
+        ((done or locked) - locked) * 1000,
+        shown(size),
+        shown(rows),
+    )
+
+
 class WorkingStores:
     """Every owner's store in this process. One instance, on ``app.state.working``.
 
@@ -865,19 +1008,27 @@ class WorkingStores:
                 self._stores[owner.directory] = store
             return store
 
-    def _call(self, store: WorkingStore, fn: Callable[[WorkingStore], T]) -> T:
+    def _call(
+        self, store: WorkingStore, fn: Callable[[WorkingStore], T], op: str, submitted: float
+    ) -> T:
+        started = time.monotonic()
         if not store.lock.acquire(timeout=_LOCK_WAIT):
+            _log_call(op, "working_store_busy", submitted, started, locked=time.monotonic())
             raise WorkingStoreError(
                 409, "working_store_busy", "an earlier call on this working store is still running"
             )
+        locked, result, store.rows = time.monotonic(), "ok", None
         try:
-            store.last_used = time.monotonic()
+            store.last_used = locked
             return fn(store)
         except BaseException as exc:
+            result = exc.code if isinstance(exc, WorkingStoreError) else type(exc).__name__
             _release_frames(exc)
             raise
         finally:
+            done, size, rows = time.monotonic(), store.known_size, store.rows
             store.lock.release()
+            _log_call(op, result, submitted, started, locked, done, size, rows)
             self._close_idle(keep=store)
 
     def _close_idle(self, *, keep: WorkingStore) -> None:
@@ -891,16 +1042,23 @@ class WorkingStores:
                     store.lock.release()
 
     async def run(
-        self, owner: Owner, fn: Callable[[WorkingStore], T], *, timeout: float | None = None
+        self,
+        owner: Owner,
+        fn: Callable[[WorkingStore], T],
+        *,
+        op: str = "call",
+        timeout: float | None = None,
     ) -> T:
-        """Run ``fn`` on the owner's store in the pool.
+        """Run ``fn`` on the owner's store in the pool. ``op`` names it in the log.
 
         The work is shielded: a caller who gives up, or a ``timeout``, stops the waiting and not
         the work, which holds the store's lock until it is done."""
         store = self._get(owner)
         if self._pool is None:
             self._pool = ThreadPoolExecutor(_WORKERS, thread_name_prefix="working-store")
-        future = asyncio.get_running_loop().run_in_executor(self._pool, self._call, store, fn)
+        future = asyncio.get_running_loop().run_in_executor(
+            self._pool, self._call, store, fn, op, time.monotonic()
+        )
         future.add_done_callback(lambda f: f.cancelled() or f.exception())
         try:
             return await asyncio.wait_for(asyncio.shield(future), timeout)
