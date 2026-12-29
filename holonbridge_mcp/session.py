@@ -437,6 +437,10 @@ mcp = FastMCP("holonbridge", transport_security=_transport_security())
 # named dataset gets exactly the checks a switched one does.
 # --------------------------------------------------------------------------
 
+# Which of a person's working stores this process uses (see holonbridge/working_store.py).
+# One name per deployed MCP server; without it every server shares the "default" store.
+INSTANCE = os.getenv("HOLONBRIDGE_INSTANCE", "").strip()
+
 _call_dataset: ContextVar[str] = ContextVar("holonbridge_call_dataset", default="")
 
 #: Same rule the bridge applies in ``conn._assert_safe_dataset``, checked here
@@ -490,6 +494,8 @@ def _headers() -> dict[str, str]:
     if login:
         headers["X-Holon-Animus-Id"] = login
         headers["X-Holon-Animus-Type"] = "GitHubIdentity"
+    if INSTANCE:
+        headers["X-Holon-Instance"] = INSTANCE
     return headers
 
 

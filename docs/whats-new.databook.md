@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.57
+version: 1.0.58
 created: 2026-09-27
-updated: 2026-12-07
+updated: 2026-12-28
 author:
   - name: Kurt Cagle
     iri: https://holongraph.com/people/kurt-cagle
@@ -45,6 +45,23 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-28 (a persistent working store beside Fuseki)
+
+- **An administrator can copy graphs into a private store, change them, and push back only what changed.** New
+  `holonbridge.working_store` (pyoxigraph, optional extra `working`), routes under `/working` and MCP tools
+  `get_working_store`, `check_out_graph`, `query_working_store`, `update_working_store`, `compare_working_graph`,
+  `push_working_graph`, `discard_working_graph`. Off unless `WORKING_STORE_DIR` is set. One store per login and MCP
+  instance (`HOLONBRIDGE_INSTANCE`), kept across restarts, holding graphs from any dataset the caller administers.
+- **A push is all or nothing.** Refused if the original has moved, if the result breaks the dataset's shapes, if it
+  touches a blank node that already exists, or if it is fluent state. A push whose answer was lost is recognised on
+  the next try.
+- **Literals keep their written form.** Oxigraph turns `1.50` into `1.5`; the copy's base keeps the original, so that
+  is neither reported as a change nor sent.
+- `GET /graph`'s read check moved into `routes.graphs.authorize_graph_read` so a check-out uses the same one. No
+  change in behaviour.
+- Tested on Jena Fuseki 6.1.0 and 5.5.0 (in-memory and TDB2 datasets). Not yet used with real data. An in-memory
+  scratch store was left out on purpose; the store's usage counts are there to show whether one is needed.
 
 ### 2026-12-07 (DataBooks as RDF, prose and blocks in order)
 
@@ -1246,6 +1263,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-28-a a hb:ReleaseNote ;
+    dcterms:date "2026-12-28"^^xsd:date ;
+    rdfs:label "A persistent working store beside Fuseki" ;
+    dcterms:description "holonbridge.working_store gives each administrator an on-disk pyoxigraph store per MCP instance (WORKING_STORE_DIR, HOLONBRIDGE_INSTANCE; off by default; optional extra 'working'). Graphs are checked out from any dataset the caller administers, changed privately, compared with a sealed base, and pushed back as one SPARQL update holding only the added and removed triples. A push re-reads the original under the dataset write lock and is refused if it has moved, and passes check_write, the structural freeze, SHACL on the resulting graph, audit and triggers. Existing blank nodes and event, fluent and scene graphs cannot be changed by a push. SERVICE and LOAD are refused. Seven routes under /working and seven MCP tools. Tested on Jena Fuseki 6.1.0 and 5.5.0." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pulls> .
 
 hb:release-2026-12-07-b a hb:ReleaseNote ;
     dcterms:date "2026-12-07"^^xsd:date ;

@@ -187,6 +187,12 @@ Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 | `POST` | `/projection/sweep` | Reclaim deliveries never acknowledged |
 | `POST` | `/sequence/mint` | Mint the next identifier |
 | `GET` | `/sequence/{name}` | Current counter value without advancing |
+| `GET` | `/working` | What your working store holds, and usage counts |
+| `POST` | `/working/check-out` | Copy a graph in, or refresh a copy |
+| `POST` | `/working/query` · `/update` | SPARQL on the store; changes nothing in Fuseki |
+| `GET` | `/working/changes?graph=` | What a copy adds and removes |
+| `POST` | `/working/push` | Send a copy's changes to its source, all or nothing (`dry_run`) |
+| `POST` | `/working/discard` | Throw away one graph, or everything |
 
 Example push:
 
@@ -1402,6 +1408,32 @@ no way to drop a dataset, so removing one stays a deliberate step in Fuseki.
   The response reports `bankScoped` and the graph IRIs.
 
 ---
+
+### Working stores: a private copy, and only the changes go back
+
+With `WORKING_STORE_DIR` set, each administrator gets a small on-disk pyoxigraph store inside
+the bridge, one per MCP instance. Copy graphs into it, change them, compare, push. Fuseki stays
+the authority. Needs the `working` extra (`pip install -e ".[working]"`).
+
+- **What a store is keyed by:** the signed-in login and `X-Holon-Instance`, which the MCP server
+  sends from `HOLONBRIDGE_INSTANCE`. Not the Person IRI, which differs between datasets, because
+  one store can hold graphs from several datasets and join them in one query.
+- **A push sends only the triples that changed**, in one update, after checking under the
+  dataset's write lock that the original still equals the copy's base. A whole-graph replace
+  would be simpler and would be wrong twice: it could overwrite a writer that does not take that
+  lock, and Oxigraph normalises numbers and dates, so it would rewrite literals nobody touched.
+- **The usual gates apply**, against the graph the push would leave behind: `check_write`, the
+  structural freeze, SHACL (whenever the dataset has shapes), the audit log, triggers. Event,
+  fluent and scene graphs can be copied but not pushed; use `update_fluent`.
+- **An existing blank node cannot be changed by a push.** SPARQL has no name for it. New
+  blank-node structures, RDF 1.2 annotations included, are fine.
+- **Access is checked on every use.** Lose admin on a dataset and the copies from it disappear.
+- **`SERVICE` and `LOAD` are refused.** Oxigraph would run them from inside the bridge process.
+- **Not backed up.** The stores are outside Fuseki's nightly backup, and one process at a time
+  can open them.
+
+A query that is already running cannot be cancelled, so past `REQUEST_TIMEOUT` the caller gets a
+504 and that one store stays busy until it finishes.
 
 ## MCP layer
 
