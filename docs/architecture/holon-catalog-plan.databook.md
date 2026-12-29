@@ -27,6 +27,8 @@ A **holon catalog**: one unscoped graph per dataset that declares each
 catalogued holon and the top-level named graphs that make up its content.
 
 - A holon owns *N* graphs per role (shape, scene, event, named-query, reactor).
+  Added later: `evidence`, for what has arrived and not been vetted. It is opt-in,
+  and a holon query reads it only when it names the graph.
 - A holon may **reference** graphs it does not own (ontology, taxonomy, a
   parent's shapes) through explicit, ordered edges. Nothing is inherited
   implicitly.
@@ -162,7 +164,7 @@ holon:GraphReferenceShape a sh:NodeShape ;
         sh:path holon:inheritedRole ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:in ( "shape" "scene" "event" "fluent" "named-query" "reactor" "ontology" "taxonomy" )
+        sh:in ( "shape" "scene" "event" "fluent" "named-query" "reactor" "evidence" "ontology" "taxonomy" )
     ] ;
     sh:property [
         sh:path holon:referenceOrder ;

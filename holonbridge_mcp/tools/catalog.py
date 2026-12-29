@@ -60,7 +60,9 @@ async def create_catalog_holon(
     as ``{holon}:g:{role}:{n}``. ``slug`` is 1-64 characters of lowercase
     letters, digits and single hyphens, and unique in the dataset. ``roles``
     defaults to scene, fluent and event; it must include 'scene' and may use
-    shape, scene, event, fluent, named-query and reactor.
+    shape, scene, event, fluent, named-query, reactor, report and evidence.
+    An evidence graph holds what has arrived and not been vetted: a query scoped
+    to the holon reads it only when it names the graph.
 
     Declaring a graph costs nothing: it exists in the store only once
     something is written to it, via ``create_holon`` with ``holon`` and
@@ -191,7 +193,7 @@ async def add_holon_reference(
     Administrator-only.
 
     ``role`` is one of shape, scene, event, fluent, named-query, reactor,
-    ontology or taxonomy. Lower ``order`` means higher precedence among the
+    evidence, ontology or taxonomy. Lower ``order`` means higher precedence among the
     holon's references; the default is after the last. Refused if the graph
     is the holon's own, if the same (graph, role) is already referenced, or
     if it would make the holon depend on itself through other holons.

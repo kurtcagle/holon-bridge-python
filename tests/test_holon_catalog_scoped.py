@@ -571,3 +571,62 @@ async def test_mcp_sends_holon_only_when_it_is_set(monkeypatch):
     assert "holon" not in seen[3]["body"] and seen[4]["body"]["holon"] == "alpha"
     assert "restricted" not in seen[5]["body"] and seen[6]["body"]["restricted"] is True
     assert seen[7]["path"].endswith("/read-access") and seen[7]["body"] == {"restricted": True}
+
+
+# --- evidence graphs --------------------------------------------------------------
+
+EVIDENCE_THING = f"{EX}a-claim"
+
+
+async def _evidence_world():
+    """alpha has an evidence graph of its own and references beta's."""
+    store = ScopedStore()
+    store.admin = True
+    roles = (*hc.DEFAULT_ROLES, "evidence")
+    a = await hc.create_entry(store, CONN, slug="alpha", guid=GUID_A, roles=roles)
+    b = await hc.create_entry(store, CONN, slug="beta", guid=GUID_B, roles=roles)
+    await hc.add_reference(store, CONN, a.holon, b.own("evidence")[0], "evidence")
+    _add(store, a.own("scene")[0], f"{EX}a-scene")
+    _add(store, a.own("evidence")[0], EVIDENCE_THING)
+    _add(store, b.own("evidence")[0], f"{EX}b-claim")
+    a = await hc.resolve(store, CONN, a.holon)
+    b = await hc.resolve(store, CONN, b.holon)
+    store.admin = False
+    return store, a, b
+
+
+async def test_evidence_is_in_the_scope_but_not_in_the_default_reading():
+    _store, a, b = await _evidence_world()
+    evidence = {a.own("evidence")[0], b.own("evidence")[0]}
+    assert evidence <= set(a.scope_graphs())
+    assert set(a.scope_graphs()) - set(a.default_graphs()) == evidence
+    assert a.own("evidence")[0] == f"{a.holon}:g:evidence:1"
+
+
+async def test_a_holon_without_evidence_reads_its_whole_scope():
+    _store, a, _b = await _world()
+    assert a.default_graphs() == a.scope_graphs()
+
+
+async def test_a_holon_query_reads_evidence_only_when_it_names_it():
+    store, a, b = await _evidence_world()
+    http = _app(store)
+    assert _subjects(_scoped(http)) == {f"{EX}a-scene"}
+    # named, whether the holon owns it or references it
+    assert _subjects(_scoped(http, query=_named(a.own("evidence")[0]))) == {EVIDENCE_THING}
+    assert _subjects(_scoped(http, query=_named(b.own("evidence")[0]))) == {f"{EX}b-claim"}
+    resp = http.post(
+        "/sparql/select",
+        json={"query": SELECT_DEFAULT, "holon": "alpha", "graph": a.own("evidence")[0]},
+    )
+    assert _subjects(resp) == {EVIDENCE_THING}
+
+
+async def test_a_restricted_holons_evidence_is_still_gated():
+    store, _a, b = await _evidence_world()
+    store.admin = True
+    await hc.set_read_access(store, CONN, b.holon, restricted=True)
+    store.admin = False
+    # alpha's scope includes beta's evidence, so the gate applies although the query
+    # would not have read it by default
+    assert _scoped(_app(store)).status_code == 403

@@ -82,8 +82,9 @@ async def sparql_select(
 
     ``holon`` (IRI or slug of a catalogued holon) runs the query against that
     holon alone: its own graphs and the graphs it references. A query naming no
-    graph reads their merge, and ``GRAPH <g>`` over any other graph matches
-    nothing. Fuseki only.
+    graph reads their merge without the holon's evidence graphs, which hold what
+    has not been vetted: name one with ``GRAPH <g>`` or ``graph`` to read it.
+    ``GRAPH <g>`` over a graph outside the holon matches nothing. Fuseki only.
 
     ``dataset`` (optional) sends this one call to the named dataset, ahead of
     your saved ``switch_dataset`` choice, without changing that choice. The

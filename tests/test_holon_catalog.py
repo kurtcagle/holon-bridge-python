@@ -585,6 +585,19 @@ def test_two_holons_may_not_own_the_same_graph():
     assert not ok and "at most one holon" in text
 
 
+def test_an_evidence_graph_has_one_owner_and_can_be_referenced():
+    data = PREFIXES + entry_ttl("urn:holon:a-1", "a", hasSceneGraph="urn:g:a:1", hasEvidenceGraph="urn:g:e")
+    data += """
+<urn:holon:b-1:ref:1> a holon:GraphReference ;
+    holon:referencedGraph <urn:g:e> ; holon:inheritedRole "evidence" ; holon:referenceOrder 1 .
+"""
+    ok, text = conforms(data)
+    assert ok, text
+    data += entry_ttl("urn:holon:b-1", "b", hasSceneGraph="urn:g:b:1", hasEvidenceGraph="urn:g:e")
+    ok, text = conforms(data)
+    assert not ok and "at most one holon" in text
+
+
 @pytest.mark.parametrize("slug", ["Bad Slug", "UPPER", "-lead", "a--b"])
 def test_a_bad_slug_is_rejected(slug):
     ok, _ = conforms(PREFIXES + entry_ttl("urn:holon:a-1", slug, hasSceneGraph="urn:g:a:1"))

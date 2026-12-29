@@ -148,7 +148,7 @@ async def _holon_scope(
                 "message": f"{body.graph} is not one of {entry.holon}'s graphs or references",
             },
         )
-    default = (body.graph,) if body.graph else graphs
+    default = (body.graph,) if body.graph else entry.default_graphs()
     return {"default_graphs": default, "named_graphs": graphs}, graphs
 
 

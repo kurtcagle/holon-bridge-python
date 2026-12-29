@@ -59,8 +59,8 @@ async def scope_dataset(
     ones it references, as SPARQL Protocol parameters, so the query cannot see
     anything else. An explicit ``graph`` must lie inside that scope (400
     otherwise); ``target`` (a query's own ``targetGraph``) is used as the default
-    graph only when it does, and the whole scope is the default otherwise. A store
-    that cannot take dataset parameters is refused rather than run dataset-wide,
+    graph only when it does, and the default otherwise is the whole scope less its
+    evidence graphs, which stay readable by name. A store that cannot take dataset parameters is refused rather than run dataset-wide,
     and a caller who may not read a restricted graph in the scope gets 403."""
     if getattr(conn, "store_kind", "fuseki") != "fuseki":
         raise HTTPException(
@@ -87,4 +87,5 @@ async def scope_dataset(
     if denied is not None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail=denied.reason)
     chosen = graph or (target if target in scope else None)
-    return {"default_graphs": (chosen,) if chosen else scope, "named_graphs": scope}
+    default = (chosen,) if chosen else view.holon.default_graphs()
+    return {"default_graphs": default, "named_graphs": scope}

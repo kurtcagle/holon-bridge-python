@@ -258,7 +258,9 @@ class CreateHolonRequest(BaseModel):
     )
     role: str | None = Field(
         default=None,
-        description="With ``holon``: shape, scene, event, fluent, named-query or reactor.",
+        description=(
+            "With ``holon``: shape, scene, event, fluent, named-query, reactor or evidence."
+        ),
     )
     shapes_graph: str | None = None
     mode: str = Field(default="merge", pattern="^(merge|replace)$")
