@@ -56,8 +56,8 @@ holon:CatalogEntryShape a sh:NodeShape ;
         sh:message "a graph may be owned by at most one holon"@en ;
         sh:select """
             SELECT $this ?value WHERE {
-                $this (holon:hasShapeGraph|holon:hasSceneGraph|holon:hasEventGraph|holon:hasFluentGraph|holon:hasNamedQueryGraph|holon:hasReactorGraph) ?value .
-                ?other (holon:hasShapeGraph|holon:hasSceneGraph|holon:hasEventGraph|holon:hasFluentGraph|holon:hasNamedQueryGraph|holon:hasReactorGraph) ?value .
+                $this (holon:hasShapeGraph|holon:hasSceneGraph|holon:hasEventGraph|holon:hasFluentGraph|holon:hasNamedQueryGraph|holon:hasReactorGraph|holon:hasEvidenceGraph) ?value .
+                ?other (holon:hasShapeGraph|holon:hasSceneGraph|holon:hasEventGraph|holon:hasFluentGraph|holon:hasNamedQueryGraph|holon:hasReactorGraph|holon:hasEvidenceGraph) ?value .
                 FILTER (?other != $this)
             }"""
     ] .
@@ -92,7 +92,7 @@ holon:GraphReferenceShape a sh:NodeShape ;
         sh:path holon:inheritedRole ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:in ( "shape" "scene" "event" "fluent" "named-query" "reactor" "ontology" "taxonomy" )
+        sh:in ( "shape" "scene" "event" "fluent" "named-query" "reactor" "evidence" "ontology" "taxonomy" )
     ] ;
     sh:property [
         sh:path holon:referenceOrder ;

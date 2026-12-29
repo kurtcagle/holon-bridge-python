@@ -1366,7 +1366,7 @@ async def _evaluate(
         queries = await load_holon_named_queries(client, conn, query_view.graphs)
         rules = await load_holon_named_rules(client, conn, rule_view.graphs)
         scope_graphs = entry.scope_graphs()
-        scope = {"default_graphs": scope_graphs, "named_graphs": scope_graphs}
+        scope = {"default_graphs": entry.default_graphs(), "named_graphs": scope_graphs}
         owned = frozenset(g.iri for g in entry.graphs if g.status == hc.ACTIVE)
     else:
         queries = await load_named_queries(client, conn)

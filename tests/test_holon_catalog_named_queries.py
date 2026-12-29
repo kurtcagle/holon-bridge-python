@@ -757,3 +757,14 @@ async def test_a_quoted_placeholder_is_refused_with_a_hint(tmp_path):
         },
     )
     assert resp.status_code == 403 and "write it bare" in resp.json()["detail"]
+
+
+async def test_a_named_query_reads_evidence_only_when_it_names_it(tmp_path):
+    store, a, _b = await _world()
+    evidence = await hc.add_graph(store, CONN, a.holon, "evidence")
+    _add_thing(store, evidence, f"{EX}a-claim")
+    http = _app(store, tmp_path)
+    plain = http.post("/named-query/a-only/run", json={"holon": "alpha"})
+    named = http.post("/named-query/a-only/run", json={"holon": "alpha", "graph": evidence})
+    assert plain.status_code == named.status_code == 200, plain.text + named.text
+    assert f"{EX}a-claim" not in plain.text and f"{EX}a-claim" in named.text

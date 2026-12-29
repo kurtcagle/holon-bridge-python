@@ -227,6 +227,27 @@ async def test_a_holon_evaluation_fires_only_its_own_triggers_over_its_own_scope
     assert any(s.get("construct") for s in store.scopes) and len(store.scopes) >= 2
 
 
+async def test_evidence_reaches_a_trigger_only_when_its_condition_names_the_graph():
+    store, a, _b = await _world()
+    evidence = await hc.add_graph(store, CONN, a.holon, "evidence")
+    _add_thing(store, evidence, f"{EX}a-claim")
+    await evaluate_triggers(store, CONN, kind=TRIGGER_STATE, holon="alpha")
+    assert _written(store, a.own("scene")[0]) == {f"{EX}a-thing"}
+    # a write to the evidence graph still wakes the holon, so a trigger can watch it
+    assert await holons_with_reactors(store, CONN, [evidence]) == [a.holon]
+    _register(
+        store,
+        a.own("named-query")[0],
+        "claims",
+        f"SELECT ?focus WHERE {{ GRAPH <{evidence}> {{ ?focus a <{THING}> }} }}",
+    )
+    seen = f"CONSTRUCT {{ ?this <{SEEN}> true }} WHERE {{ GRAPH <{evidence}> {{ ?this a <{THING}> }} }}"
+    _rule(store, a.own("reactor")[0], "claim-rule", a.own("scene")[0], seen)
+    _trigger(store, a.own("reactor")[0], "claim-trigger", condition="claims", rule="claim-rule")
+    await evaluate_triggers(store, CONN, kind=TRIGGER_STATE, holon="alpha")
+    assert _written(store, a.own("scene")[0]) == {f"{EX}a-thing", f"{EX}a-claim"}
+
+
 async def test_an_inherited_trigger_fires_for_its_owner_not_for_the_inheritor():
     store, a, b = await _world()
     assert "b-trigger" not in _ids(await evaluate_triggers(store, CONN, kind=TRIGGER_STATE, holon="alpha"))

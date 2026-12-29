@@ -3,8 +3,8 @@
 A dataset has always been one big set of role graphs (``urn:{dataset}:scene``,
 ``urn:{dataset}:events`` ...). The catalog adds a finer unit. A *catalogued*
 holon owns any number of top-level named graphs per role (shape, scene, event,
-fluent, named-query, reactor), and may *reference* graphs it does not own
-(a shared ontology, a taxonomy, a parent's shapes) through explicit, ordered
+fluent, named-query, reactor, report, evidence), and may *reference* graphs it does
+not own (a shared ontology, a taxonomy, a parent's shapes) through explicit, ordered
 edges. Nothing is inherited implicitly.
 
 Design decisions this module implements (see
@@ -71,6 +71,9 @@ REFERENCE_ORDER: Final = HOLON + "referenceOrder"
 READ_ACCESS: Final = HOLON + "readAccess"
 READ_RESTRICTED: Final = HOLON + "Restricted"
 
+#: The role that is in a holon's scope but not in its default reading.
+EVIDENCE: Final = "evidence"
+
 ACTIVE: Final = "active"
 RETIRED: Final = "retired"
 
@@ -83,6 +86,7 @@ ROLE_PREDICATE: Final[dict[str, str]] = {
     "named-query": HOLON + "hasNamedQueryGraph",
     "reactor": HOLON + "hasReactorGraph",
     "report": HOLON + "hasReportGraph",
+    "evidence": HOLON + "hasEvidenceGraph",
 }
 PREDICATE_ROLE: Final[dict[str, str]] = {v: k for k, v in ROLE_PREDICATE.items()}
 
@@ -96,6 +100,7 @@ DEFAULT_ROLES: Final = ("scene", "fluent", "event", "report")
 
 #: The dataset-wide role graph a holon role maps to when a holon is the
 #: implicit root (no catalog). ``fluent`` shares the events graph (plan D8).
+#: ``evidence`` is absent: there is no dataset-wide evidence graph.
 LEGACY_ROLE: Final[dict[str, str]] = {
     "shape": "shacl",
     "scene": "scene",
@@ -229,6 +234,16 @@ class HolonGraphs:
         own = [g.iri for g in sorted(self.graphs, key=lambda g: (g.role, g.order, g.iri)) if g.status == ACTIVE]
         refs = [r.graph for r in sorted(self.references, key=lambda r: (r.order, r.graph))]
         return merge_unique(own, refs)
+
+    def default_graphs(self) -> tuple[str, ...]:
+        """What a holon query reads when it names no graph: :meth:`scope_graphs`
+        without the evidence graphs, own or referenced. Evidence is what somebody
+        said, not what the holon holds to be true, so it is there for a query that
+        asks for it (``GRAPH <...>``, or the ``graph`` argument) and never turns up
+        in one that doesn't."""
+        evidence = {g.iri for g in self.graphs if g.role == EVIDENCE}
+        evidence |= {r.graph for r in self.references if r.role == EVIDENCE}
+        return tuple(g for g in self.scope_graphs() if g not in evidence)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -675,6 +690,11 @@ async def adopt_entry(
     validate_slug(slug)
     chosen: dict[str, list[str]] = {}
     for role in roles if roles is not None else _ADOPTABLE_ROLES:
+        if role in HOLON_ROLES and role not in LEGACY_ROLE:
+            raise CatalogError(
+                "no_dataset_graph",
+                f"the dataset has no {role} graph of its own to adopt; name one in graphs",
+            )
         if role not in LEGACY_ROLE:
             raise CatalogError(
                 "bad_role", f"unknown holon role {role!r}; expected from {list(HOLON_ROLES)}"

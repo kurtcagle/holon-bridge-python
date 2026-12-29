@@ -153,7 +153,13 @@ GRAPH_ROLES: Final = (
 #: ``report`` is where stored SHACL validation reports for the holon's data go
 #: (see ``validation_report``); for the implicit root it is the dataset-wide
 #: ``urn:{dataset}:validation-reports`` graph.
-HOLON_ROLES: Final = ("shape", "scene", "event", "fluent", "named-query", "reactor", "report")
+#: ``evidence`` holds what has arrived from outside and not been vetted: the
+#: receipt, and draft claims read from it. It is opt-in, has no dataset-wide
+#: counterpart, and is never part of what a holon query reads by default (see
+#: ``holon_catalog.HolonGraphs.default_graphs``).
+HOLON_ROLES: Final = (
+    "shape", "scene", "event", "fluent", "named-query", "reactor", "report", "evidence"
+)
 
 #: Prefix of every catalogued holon's IRI: ``urn:holon:{slug}-{uuid}``.
 HOLON_IRI_PREFIX: Final = "urn:holon:"

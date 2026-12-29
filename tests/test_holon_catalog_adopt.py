@@ -158,6 +158,15 @@ async def test_roles_limit_what_is_adopted_and_scene_is_required():
     assert err.value.code == "bad_role"
 
 
+async def test_there_is_no_dataset_evidence_graph_to_adopt_but_one_can_be_named():
+    store = _legacy_dataset()
+    with pytest.raises(hc.CatalogError) as err:
+        await hc.adopt_entry(store, CONN, slug="odd", roles=["scene", "evidence"])
+    assert err.value.code == "no_dataset_graph" and "name one in graphs" in str(err.value)
+    adopted = await hc.adopt_entry(store, CONN, slug="fine", graphs={"evidence": [CUSTOM]})
+    assert adopted.own("evidence") == (CUSTOM,) and CUSTOM not in adopted.default_graphs()
+
+
 async def test_graphs_replace_a_role_and_can_add_one():
     store = _legacy_dataset()
     entry = await hc.adopt_entry(

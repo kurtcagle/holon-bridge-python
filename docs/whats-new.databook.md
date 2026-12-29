@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.59
+version: 1.0.60
 created: 2026-09-27
 updated: 2026-12-29
 author:
@@ -55,6 +55,16 @@ process:
 - **Each working-store call logs a line** with the operation, its result, time waiting for a worker, time waiting for
   an earlier call, time working, and the size of the store or number of rows. Never SPARQL, graph names or owners.
 - Unchanged: `WORKING_STORE_MAX_TOTAL` is checked before an update runs, so one update can go past it.
+
+### 2026-12-29 (evidence graphs for holons)
+
+- **A catalogued holon can own evidence graphs, for what has arrived and not been vetted.** New graph role `evidence`
+  (`holon:hasEvidenceGraph`, minted as `{holon}:g:evidence:{n}`). It is opt-in: ask for it in `roles`, or use
+  `add_holon_graph`. There is no dataset-wide evidence graph.
+- **A holon query reads evidence only when it names the graph.** Evidence is in the holon's scope, so
+  `GRAPH <...>`, the `graph` argument, the read gate and trigger wake-up all cover it, but a scoped query, named
+  query or trigger condition that names no graph doesn't see it. Holons with no evidence graph behave as before.
+- [PR #138](https://github.com/kurtcagle/holon-bridge-python/pull/138)
 
 ### 2026-12-28 (a persistent working store beside Fuseki)
 
@@ -1279,6 +1289,12 @@ hb:release-2026-12-29-a a hb:ReleaseNote ;
     rdfs:label "Faster writes in the working store, and timings" ;
     dcterms:description "holonbridge.working_store keeps the exact size of a store instead of scanning it twice on each update. Updates made only of INSERT DATA, or only of DELETE DATA, are measured by looking up the triples they name; check-out, push and discard count only the graph they change; any other update, a failure part-way and a reopened store lead to one full count. The meaning of 'triples' in the answer and the way WORKING_STORE_MAX_TOTAL is applied are unchanged. Each call logs op, result, pool_ms, lock_ms, work_ms, triples and rows at INFO, with no SPARQL, graph names, triples or owners." ;
     rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pulls> .
+
+hb:release-2026-12-29-b a hb:ReleaseNote ;
+    dcterms:date "2026-12-29"^^xsd:date ;
+    rdfs:label "Evidence graphs for holons" ;
+    dcterms:description "New holon graph role 'evidence' (holon:hasEvidenceGraph, {holon}:g:evidence:{n}) for received material and draft claims that have not been vetted. Opt-in, with no dataset-wide counterpart, so adopting one means naming a graph. HolonGraphs.default_graphs() is the holon's scope less its own and referenced evidence graphs, and is what a scoped query, a named query and a trigger condition read when they name no graph. scope_graphs() still includes evidence, so it can be read by name, is covered by the read gate, and a write to it still wakes the holon's triggers. The catalog shapes enforce a single owner and allow it as a reference role." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/138> .
 
 hb:release-2026-12-28-a a hb:ReleaseNote ;
     dcterms:date "2026-12-28"^^xsd:date ;
