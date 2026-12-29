@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.62
+version: 1.0.63
 created: 2026-09-27
 updated: 2026-12-29
 author:
@@ -45,6 +45,25 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-29 (one DataBook reader, shared with the DataBook CLIs)
+
+- **DataBooks are now read and written by the `databook` library**, the one behind the version 2 CLIs
+  (`python/` in [kurtcagle/databook](https://github.com/kurtcagle/databook)). It replaces two readers here, so
+  `create_holon`, `create_message`, `/ingest`, `get_holon` and `/databook/*` agree with each other and with the CLIs.
+  [PR 140](https://github.com/kurtcagle/holon-bridge-python/pull/140).
+- **Changed: a block marked `mode=printed`, `hidden` or `reference` never lands.** It is there to be read. Until now
+  `create_holon`, `create_message` and `/ingest` wrote one when it was the first RDF block, and a request can no longer
+  name one with `block_id` either. Where every RDF block is marked, the request is a 400 that says so. To land the
+  block, take the marking off. `/databook/to-rdf` with `parse_payloads` leaves such a block as text.
+- **Older documents are read in full.** Ids inside the fence and a header in a `<script>` element were lost before, so
+  `block_id` did not find a block and `graph.named_graph` did not count. The answer now has `warnings` that name the
+  older form. A document already stored without its ids needs storing again to get them.
+- **Documents with a fault still load, with a warning.** A fence that is never closed holds no data, and the blocks
+  before it do. When two blocks have one id, the first wins. `/databook/*` refuses both, as it did.
+- `/databook/to-rdf` with `parse_payloads` reads RDF 1.2, and `/databook/from-rdf` reads the result back.
+- A receipt for a document in an older form, or with Windows line endings, has a new payload hash, because the payload
+  no longer holds the annotations or the carriage returns. Sent again, it counts once as new and not as a duplicate.
 
 ### 2026-12-29 (graph permissions, read the way Jena reads a query)
 
@@ -1310,6 +1329,18 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-29-f a hb:ReleaseNote ;
+    dcterms:date "2026-12-29"^^xsd:date ;
+    rdfs:label "Blocks marked printed, hidden or reference never land" ;
+    dcterms:description "holonbridge.databook.DataBook.primary_graph_block passes over a block marked mode=printed, hidden or reference, or display-only, and block(id) refuses one, so create_holon, create_message and /ingest no longer write a sample. A request that leaves nothing to land is a 400 that gives the marking as the reason. An empty block is refused by id too. /databook/to-rdf with parse_payloads leaves a marked block as text." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/140> .
+
+hb:release-2026-12-29-e a hb:ReleaseNote ;
+    dcterms:date "2026-12-29"^^xsd:date ;
+    rdfs:label "One DataBook reader, shared with the DataBook CLIs" ;
+    dcterms:description "holonbridge.databook and holonbridge.databook_rdf are now thin layers over the databook Python library, pinned to a commit in pyproject.toml. Older forms (annotations inside the fence, a header in a script element) are read in full, and create_holon, create_message and /ingest return warnings that name them. A document the library refuses for an unclosed fence or a repeated id still loads for ingestion, with a warning. parse_payloads and from-rdf read RDF 1.2. Payload hashes change once for documents in an older form or with Windows line endings." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/140> .
 
 hb:release-2026-12-29-d a hb:ReleaseNote ;
     dcterms:date "2026-12-29"^^xsd:date ;

@@ -85,11 +85,11 @@ class ToRdfRequest(BaseModel):
     parse_payloads: bool = Field(
         default=False,
         description=(
-            "Also parse each Turtle block into its own named graph, linked with dbk:graph "
+            "Also parse each RDF block into its own named graph, linked with dbk:graph "
             "(the result is then TriG, for inspection or export: /graph/push takes Turtle, so "
             "leave this off for the copy you store). Derived and rebuildable; from-rdf ignores it. "
-            "A block "
-            "that does not parse (RDF 1.2 syntax, say) is reported in warnings and kept as text."
+            "A block marked printed, hidden or reference is left as text. One that does not parse "
+            "is reported in warnings and kept as text."
         ),
     )
 
@@ -126,14 +126,10 @@ async def to_rdf(body: ToRdfRequest, conn: ConnDep) -> dict:
 async def from_rdf(body: FromRdfRequest, conn: ConnDep) -> dict:
     """Render the DataBook an RDF description stands for (canonical form)."""
     doc_iri = _safe(body.doc_iri) if body.doc_iri else None
-    graph = Graph()
     try:
-        graph.parse(data=body.rdf, format=body.format)
-        book = dr.from_rdf(graph, doc_iri)
+        book = dr.from_rdf_text(body.rdf, fmt=body.format, doc_iri=doc_iri)
     except dr.DataBookRdfError as exc:
         raise _bad(str(exc)) from exc
-    except Exception as exc:  # rdflib raises a range of parser errors
-        raise _bad(f"could not parse the RDF as {body.format}: {exc}") from exc
     return {"databook": book.render(), **_summary(book)}
 
 

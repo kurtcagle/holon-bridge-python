@@ -228,7 +228,8 @@ async def create_holon(
     Unlike ``push_turtle``, which takes raw Turtle and an explicit
     ``graph_iri``, this takes a full DataBook (frontmatter plus one or more
     fenced blocks) and extracts the RDF for you -- the first turtle,
-    turtle12, or json-ld block, or the one named by ``block_id``. A
+    turtle12, or json-ld block, or the one named by ``block_id``. A block
+    marked ``mode=printed``, ``hidden`` or ``reference`` is never written. A
     json-ld block is converted to Turtle before it's written; Fuseki only
     ever receives Turtle either way.
 

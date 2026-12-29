@@ -535,8 +535,14 @@ def _looks_like_databook(content: str, content_type: str) -> bool:
     """Heuristic only: a DataBook starts with YAML frontmatter, and a server
     serving one is likely to say so in the content-type. Either signal is
     enough — requiring both would miss a DataBook served as text/plain.
+    An older one starts with the frontmatter in a ``<script>`` element.
     """
-    return content.lstrip().startswith("---") or "markdown" in content_type.lower()
+    start = content.lstrip("\ufeff \t\r\n")
+    return (
+        start.startswith("---")
+        or start.startswith("<script") and "application/yaml" in start.split(">", 1)[0]
+        or "markdown" in content_type.lower()
+    )
 
 
 def _extract_databook(text: str, graph_iri: str | None) -> tuple[str, str | None, DataBook]:
@@ -552,10 +558,14 @@ def _extract_databook(text: str, graph_iri: str | None) -> tuple[str, str | None
     return turtle, graph_iri or db.named_graph, db
 
 
-def _with_packet(payload: dict[str, Any], packet: Packet | None) -> dict[str, Any]:
-    """Add the packet receipt to an ingest response, when there is one."""
+def _with_receipt(
+    payload: dict[str, Any], packet: Packet | None, databook: DataBook | None
+) -> dict[str, Any]:
+    """Add the packet receipt and the reader's warnings to an ingest response, when there are any."""
     if packet is not None:
         payload["packet"] = packet.as_dict()
+    if databook is not None and databook.warnings:
+        payload["warnings"] = databook.warnings
     return payload
 
 
@@ -779,7 +789,7 @@ async def ingest(
     if not body.pipeline:
         mark_completed(message)
         await store.save(conn, message)
-        return _with_packet(message.as_dict(), packet)
+        return _with_receipt(message.as_dict(), packet, databook)
 
     manifest = await load_manifest(client, conn, body.pipeline)
     if not manifest.nodes:
@@ -794,13 +804,15 @@ async def ingest(
 
     if body.wait:
         await _execute(conn, client, manifest, message, body.params, True, animus.person)
-        return _with_packet(message.as_dict(), packet)
+        return _with_receipt(message.as_dict(), packet, databook)
 
     _spawn(
         request, _execute(conn, client, manifest, message, body.params, True, animus.person)
     )
-    return _with_packet(
-        {"messageId": message.id, "status": message.status, "pipeline": body.pipeline}, packet
+    return _with_receipt(
+        {"messageId": message.id, "status": message.status, "pipeline": body.pipeline},
+        packet,
+        databook,
     )
 
 

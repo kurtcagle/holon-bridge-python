@@ -148,4 +148,9 @@ async def create_message(
         shacl_delta=settings.shacl_delta,
         animus=animus,
     )
-    return {**result, "sourceBlock": block.id or "(unlabelled)", "sourceLang": block.lang}
+    return {
+        **result,
+        "sourceBlock": block.id or "(unlabelled)",
+        "sourceLang": block.lang,
+        **({"warnings": book.warnings} if book.warnings else {}),
+    }

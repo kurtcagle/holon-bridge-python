@@ -299,15 +299,40 @@ def test_round_trip_through_turtle():
     assert roundtrip_via_turtle(SAMPLE) == SAMPLE
 
 
+#: SAMPLE with its Turtle as data. ``mode=printed`` marks it as something to read.
+WITH_DATA = SAMPLE.replace("mode=printed", "mode=merged")
+
+
 def test_round_trip_with_payload_graphs_goes_through_trig():
-    rdf = dr.to_rdf(SAMPLE, parse_payloads=True)
+    rdf = dr.to_rdf(WITH_DATA, parse_payloads=True)
     text, fmt = rdf.serialise()
     assert fmt == "trig"
-    assert dr.rdf_text_to_databook(text, fmt="trig") == SAMPLE
+    assert dr.rdf_text_to_databook(text, fmt="trig") == WITH_DATA
+
+
+def test_a_printed_block_gets_no_payload_graph():
+    rdf = dr.to_rdf(SAMPLE, parse_payloads=True)
+    assert rdf.payloads == {} and rdf.serialise()[1] == "turtle"
+
+
+def test_an_rdf_1_2_payload_is_parsed_and_comes_back():
+    text = (
+        "<!-- databook:id: d -->\n```turtle\nVERSION \"1.2\"\n"
+        "<urn:a> <urn:b> <urn:c> {| <urn:p> 1 |} .\n```\n"
+    )
+    rdf = dr.to_rdf(text, doc_iri="urn:x:12", parse_payloads=True)
+    assert rdf.warnings == [] and list(rdf.payloads) == ["urn:x:12#d/graph"]
+    trig, fmt = rdf.serialise()
+    assert fmt == "trig" and dr.rdf_text_to_databook(trig, fmt="trig") == text
+
+
+def test_rdf_that_only_rdflib_reads_still_loads():
+    turtle = dr.to_rdf("a\n", doc_iri="urn:x:1").serialise()[0] + "\n<relative> <urn:p> 1 .\n"
+    assert dr.rdf_text_to_databook(turtle, doc_iri="urn:x:1") == "a\n"
 
 
 def test_payload_graph_holds_the_parsed_triples_and_is_linked():
-    rdf = dr.to_rdf(SAMPLE, parse_payloads=True)
+    rdf = dr.to_rdf(WITH_DATA, parse_payloads=True)
     block = URIRef(f"{DOC}#core-data")
     graph_iri = rdf.graph.value(block, dr.DBK.graph)
     assert graph_iri == URIRef(f"{DOC}#core-data/graph")

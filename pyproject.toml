@@ -26,6 +26,9 @@ dependencies = [
     # Reads RDF 1.2, which rdflib cannot: approving evidence depends on it (evidence.py). 0.6 may
     # change the working stores' on-disk format, so it is a deliberate step.
     "pyoxigraph>=0.5.14,<0.6",
+    # Reads and writes DataBooks (databook.py, databook_rdf.py). Pinned to a commit until version 2
+    # is on PyPI; move the pin on purpose, because it decides which documents load.
+    "databook @ git+https://github.com/kurtcagle/databook@5e727665c2d79258b858728850ad9dccdf3cb028#subdirectory=python",
 ]
 
 [project.optional-dependencies]
@@ -42,6 +45,9 @@ dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff>=0.5"]
 holonbridge = "holonbridge.server:main"
 holonbridge-mcp = "holonbridge_mcp.__main__:main"
 holonbridge-bootstrap-admin = "holonbridge.bootstrap:main"
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["holonbridge", "holonbridge_mcp"]

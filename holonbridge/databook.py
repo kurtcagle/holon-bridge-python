@@ -1,33 +1,31 @@
-"""DataBook assembly and extraction.
+"""The DataBooks the bridge lands and the ones it hands out.
 
-A DataBook is a Markdown file that is simultaneously readable prose, a typed
-data container, and a self-describing artefact. Frontmatter is plain YAML
-delimited by ``---`` and nothing else. Blocks are fenced and carry
-``<!-- databook:id: ... -->`` / ``<!-- databook:label: ... -->`` comments
-immediately above the fence.
+Reading and writing are the ``databook`` library's (https://github.com/kurtcagle/databook,
+``python/``), the same reader the DataBook CLIs use. This module adds what ingestion
+needs: which block holds the data, and which graph the header names for it.
+``holonbridge.databook_rdf`` is the whole document as RDF.
 
-The bridge produces DataBooks (``get_holon``) and consumes them (ingestion),
-so both directions live here.
+CHANGED 2026-12-29: moved to the library, in place of a parser of its own.
+
+- Older forms are read in full: ids inside the fence, a header in a ``<script>`` element.
+- A block marked ``printed``, ``hidden`` or ``reference`` is there to be read, and never lands.
+- A document that the library refuses for a fence that is never closed, or for two blocks
+  with one id, still loads here, as it did, with a warning. Such a fence holds no data.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
-try:  # PyYAML is optional; a minimal emitter covers the common case.
-    import yaml
-except ImportError:  # pragma: no cover
-    yaml = None  # type: ignore[assignment]
+import yaml
+from databook import blocks as _lines
+from databook.document import BlockSegment, DataBookParseError, ProseSegment
+from databook.document import DataBook as Document
+from databook.document import parse as _parse
 
-_FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n", re.DOTALL)
-_BLOCK = re.compile(
-    r"(?:<!--\s*databook:id:\s*(?P<id>[^\s>]+)\s*-->\s*\n)?"
-    r"(?:<!--\s*databook:label:\s*(?P<label>[^\n]*?)\s*-->\s*\n)?"
-    r"```(?P<lang>[A-Za-z0-9_+-]*)\r?\n(?P<body>.*?)\r?\n```",
-    re.DOTALL,
-)
+#: The languages ingestion can land.
+DATA_LANGUAGES = ("turtle", "turtle12", "json-ld")
 
 
 @dataclass
@@ -38,15 +36,8 @@ class Block:
     body: str
     id: str | None = None
     label: str | None = None
-
-    def render(self) -> str:
-        parts: list[str] = []
-        if self.id:
-            parts.append(f"<!-- databook:id: {self.id} -->")
-        if self.label:
-            parts.append(f"<!-- databook:label: {self.label} -->")
-        parts.append(f"```{self.lang}\n{self.body.rstrip()}\n```")
-        return "\n".join(parts)
+    #: Marked as something to read: ``mode=printed``, ``hidden`` or ``reference``.
+    is_sample: bool = False
 
 
 @dataclass
@@ -56,22 +47,36 @@ class DataBook:
     frontmatter: dict[str, Any] = field(default_factory=dict)
     body: str = ""
     blocks: list[Block] = field(default_factory=list)
-
-    # --- rendering -------------------------------------------------------------
+    #: What was unusual about the text, for the caller to pass on.
+    warnings: list[str] = field(default_factory=list)
 
     def render(self) -> str:
-        chunks = [f"---\n{_dump_yaml(self.frontmatter).rstrip()}\n---\n"]
-        if self.body.strip():
-            chunks.append(self.body.strip() + "\n")
-        for block in self.blocks:
-            chunks.append(block.render() + "\n")
-        return "\n".join(chunks)
+        """The document as text, with the prose first and the blocks after it."""
+        prose = self.body.strip()
+        return Document(
+            yaml.safe_dump(self.frontmatter, sort_keys=False, allow_unicode=True).rstrip(),
+            [
+                *([ProseSegment(prose)] if prose else []),
+                *(
+                    BlockSegment(b.lang, b.body.rstrip(), b.id, {"label": b.label} if b.label else {})
+                    for b in self.blocks
+                ),
+            ],
+        ).render()
 
     # --- extraction ------------------------------------------------------------
 
     def block(self, block_id: str) -> Block:
+        """The block with this id, to land it. A sample or an empty block is refused."""
         for block in self.blocks:
             if block.id == block_id:
+                if not block.body.strip():
+                    raise ValueError(f"block {block_id!r} is empty")
+                if block.is_sample:
+                    raise ValueError(
+                        f"block {block_id!r} is marked printed, hidden or reference, so it is "
+                        "not data to land"
+                    )
                 return block
         raise KeyError(f"no block with id {block_id!r}")
 
@@ -80,10 +85,10 @@ class DataBook:
 
     def primary_graph_block(self) -> Block:
         """The block ingestion lands: the first ``turtle``, ``turtle12``, or
-        ``json-ld`` fence. Raised rather than silently skipping to a
-        non-RDF block or picking one that happens to come first for the
-        wrong reason — a DataBook with no RDF payload is not something
-        ingestion can act on.
+        ``json-ld`` fence that has content and is not a sample. Raised rather
+        than silently skipping to a non-RDF block or picking one that happens to
+        come first for the wrong reason — a DataBook with no RDF payload is not
+        something ingestion can act on.
 
         CHANGED 2026-08-28: added ``json-ld`` alongside ``turtle``/
         ``turtle12`` — create_holon and create_message both accept either
@@ -92,10 +97,14 @@ class DataBook:
         reaches the single GSP write path, which stays ``text/turtle``
         unconditionally either way.
         """
-        for block in self.blocks:
-            if block.lang in ("turtle", "turtle12", "json-ld"):
+        data = [b for b in self.blocks if b.lang in DATA_LANGUAGES and b.body.strip()]
+        for block in data:
+            if not block.is_sample:
                 return block
-        raise ValueError("DataBook has no turtle, turtle12, or json-ld block to ingest")
+        raise ValueError(
+            "DataBook has no turtle, turtle12, or json-ld block to ingest"
+            + (": those it has are marked printed, hidden or reference" if data else "")
+        )
 
     @property
     def named_graph(self) -> str | None:
@@ -107,67 +116,46 @@ class DataBook:
 
     @classmethod
     def parse(cls, text: str) -> "DataBook":
-        frontmatter: dict[str, Any] = {}
-        remainder = text
-
-        match = _FRONTMATTER.match(text)
-        if match:
-            frontmatter = _load_yaml(match.group(1))
-            remainder = text[match.end() :]
-
-        blocks = [
-            Block(
-                lang=(m.group("lang") or "").strip(),
-                body=m.group("body"),
-                id=m.group("id"),
-                label=m.group("label"),
-            )
-            for m in _BLOCK.finditer(remainder)
-        ]
-        prose = _BLOCK.sub("", remainder).strip()
-        return cls(frontmatter=frontmatter, body=prose, blocks=blocks)
-
-
-# --- YAML shims ---------------------------------------------------------------
+        try:
+            document = _parse(text)
+        except DataBookParseError as exc:
+            if exc.code == "bad-frontmatter":
+                raise
+            return _parse_leniently(text, exc)
+        return cls(
+            frontmatter=document.frontmatter,
+            body="\n\n".join(s.text for s in document.segments if isinstance(s, ProseSegment)),
+            blocks=[
+                Block(b.lang, b.source, b.id, b.meta.get("label"), b.is_sample)
+                for b in document.blocks
+            ],
+            warnings=(
+                [_lines.older_form_warning("the document", document.older_forms)]
+                if document.older_forms
+                else []
+            ),
+        )
 
 
-def _dump_yaml(data: dict[str, Any], indent: int = 0) -> str:
-    if yaml is not None:
-        return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
-    lines: list[str] = []
-    pad = "  " * indent
-    for key, value in data.items():
-        if isinstance(value, dict):
-            lines.append(f"{pad}{key}:")
-            lines.append(_dump_yaml(value, indent + 1).rstrip())
-        elif isinstance(value, list):
-            lines.append(f"{pad}{key}:")
-            lines.extend(f"{pad}  - {item}" for item in value)
-        else:
-            lines.append(f"{pad}{key}: {value}")
-    return "\n".join(lines) + "\n"
+def _parse_leniently(text: str, problem: DataBookParseError) -> DataBook:
+    """What can be read of a document with a fence that is never closed or an id used twice."""
+    lines = _lines.normalise_text(text).split("\n")
+    document = _lines.read_blocks(text)
+    blocks = document.blocks if document else _lines.scan(lines)
+    return DataBook(
+        frontmatter=document.frontmatter if document else {},
+        blocks=[
+            Block(b.label, b.payload, b.id, b.all_meta.get("label"), _is_sample(b))
+            for b in blocks
+            if b.close < len(lines)
+        ],
+        warnings=[f"W_{problem.code.replace('-', '_').upper()}: {problem}"],
+    )
 
 
-def _load_yaml(raw: str) -> dict[str, Any]:
-    if yaml is not None:
-        loaded = yaml.safe_load(raw)
-        return loaded if isinstance(loaded, dict) else {}
-    # Flat fallback parser: good enough to read `id:` and one nested level.
-    out: dict[str, Any] = {}
-    current: dict[str, Any] | None = None
-    for line in raw.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if ":" not in line:
-            continue
-        key, _, value = line.partition(":")
-        value = value.strip()
-        if line.startswith(("  ", "\t")) and current is not None:
-            current[key.strip()] = value
-        elif value:
-            out[key.strip()] = value
-            current = None
-        else:
-            current = {}
-            out[key.strip()] = current
-    return out
+def _is_sample(block: _lines.Block) -> bool:
+    return (
+        block.quoted
+        or block.mode in _lines.DISPLAY_ONLY_MODES
+        or block.all_meta.get("display-only") == "true"
+    )

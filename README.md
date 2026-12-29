@@ -222,6 +222,20 @@ a pipeline you know is 1.1.
 Where the bridge genuinely needs triples in-process, it only ever handles
 SHACL reports, which are plain 1.1.
 
+### DataBooks
+
+`create_holon`, `create_message` and `/ingest` take a DataBook and land its first
+`turtle`, `turtle12` or `json-ld` block, or the one that `block_id` names. The
+reader is the `databook` library, the one behind the DataBook CLIs, pinned to a
+commit in `pyproject.toml`.
+
+- A block marked `mode=printed`, `hidden` or `reference` is there to be read. It
+  never lands.
+- Older forms are read in full: ids inside the fence, and a header in a
+  `<script>` element. The answer then has `warnings` that name them.
+- A fence that is never closed, or one id on two blocks, is a warning here.
+  `/databook/*` refuses both.
+
 ### JSON-LD
 
 The store speaks Turtle; JSON-LD is converted at the bridge's edge and nowhere
