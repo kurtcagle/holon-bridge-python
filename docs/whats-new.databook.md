@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.58
+version: 1.0.59
 created: 2026-09-27
-updated: 2026-12-28
+updated: 2026-12-29
 author:
   - name: Kurt Cagle
     iri: https://holongraph.com/people/kurt-cagle
@@ -45,6 +45,16 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-29 (faster writes in the working store, and timings)
+
+- **Adding a triple to a large working store no longer scans it.** Each update counted the whole store twice, about
+  290 ms at 990,000 triples. The size is now kept up to date and stays exact: `INSERT DATA` and `DELETE DATA` cost a
+  lookup for each triple (0.07 ms for one, at any size), and any other update one scan instead of two. `triples` in
+  the answer means what it did.
+- **Each working-store call logs a line** with the operation, its result, time waiting for a worker, time waiting for
+  an earlier call, time working, and the size of the store or number of rows. Never SPARQL, graph names or owners.
+- Unchanged: `WORKING_STORE_MAX_TOTAL` is checked before an update runs, so one update can go past it.
 
 ### 2026-12-28 (a persistent working store beside Fuseki)
 
@@ -1263,6 +1273,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-29-a a hb:ReleaseNote ;
+    dcterms:date "2026-12-29"^^xsd:date ;
+    rdfs:label "Faster writes in the working store, and timings" ;
+    dcterms:description "holonbridge.working_store keeps the exact size of a store instead of scanning it twice on each update. Updates made only of INSERT DATA, or only of DELETE DATA, are measured by looking up the triples they name; check-out, push and discard count only the graph they change; any other update, a failure part-way and a reopened store lead to one full count. The meaning of 'triples' in the answer and the way WORKING_STORE_MAX_TOTAL is applied are unchanged. Each call logs op, result, pool_ms, lock_ms, work_ms, triples and rows at INFO, with no SPARQL, graph names, triples or owners." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pulls> .
 
 hb:release-2026-12-28-a a hb:ReleaseNote ;
     dcterms:date "2026-12-28"^^xsd:date ;
