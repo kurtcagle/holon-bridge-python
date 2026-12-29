@@ -170,18 +170,8 @@ async def list_graphs(
     }
 
 
-@router.get("/graph", response_class=PlainTextResponse)
-async def get_graph(
-    conn: ConnDep,
-    client: ClientDep,
-    animus: AnimusDep,
-    request: Request,
-    iri: str = Query(...),
-    format: Literal["turtle", "json-ld"] = Query(default="turtle"),
-    jsonld_form: Literal["compact", "expanded"] = Query(default="compact"),
-) -> Response:
-    """Return one named graph as Turtle, under the same read rules as
-    ``POST /sparql/select`` -- see the module docstring's 2026-09-30 note.
+async def authorize_graph_read(iri: str, conn: ConnDep, client: ClientDep, animus: AnimusDep) -> str:
+    """Refuse (400/403) unless the caller may read all of ``iri``; return it, checked.
 
     The check reuses ``acl.authorize_query`` on a probe query for this one
     graph. ``iri`` comes from the caller and is interpolated into that
@@ -221,6 +211,23 @@ async def get_graph(
         audit.annotate(
             security_read=True, reason="read of another person's private persona graph"
         )
+    return safe
+
+
+@router.get("/graph", response_class=PlainTextResponse)
+async def get_graph(
+    conn: ConnDep,
+    client: ClientDep,
+    animus: AnimusDep,
+    request: Request,
+    iri: str = Query(...),
+    format: Literal["turtle", "json-ld"] = Query(default="turtle"),
+    jsonld_form: Literal["compact", "expanded"] = Query(default="compact"),
+) -> Response:
+    """Return one named graph as Turtle, under the same read rules as
+    ``POST /sparql/select`` -- see the module docstring's 2026-09-30 note.
+    """
+    safe = await authorize_graph_read(iri, conn, client, animus)
 
     try:
         rendered = await render(

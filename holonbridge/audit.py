@@ -105,8 +105,17 @@ MAX_SUSPEND_MINUTES = 240
 _CONFIG_TTL = 30.0
 
 #: POST routes that only read, and so are not mutations.
+#: The last three act on the caller's own working store and change nothing in Fuseki; a
+#: check-out and a push are recorded.
 READ_ONLY_POSTS: frozenset[str] = frozenset(
-    {"/sparql/select", "/sparql/construct", "/validate"}
+    {
+        "/sparql/select",
+        "/sparql/construct",
+        "/validate",
+        "/working/query",
+        "/working/update",
+        "/working/discard",
+    }
 )
 
 #: Never recorded (unless denied or a mutation): the audit reader, liveness.

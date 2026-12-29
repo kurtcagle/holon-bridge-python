@@ -31,6 +31,9 @@ dependencies = [
 # version bump, and an unbounded ">=1.2" silently resolves to the broken one.
 mcp = ["mcp>=1.2,<2"]
 shacl = ["pyshacl>=0.26"]
+# On-disk working stores (WORKING_STORE_DIR). 0.6 may change the on-disk format or the
+# canonicalisation the push comparison uses, so it is a deliberate step.
+working = ["pyoxigraph>=0.5.14,<0.6"]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff>=0.5"]
 
 [project.scripts]

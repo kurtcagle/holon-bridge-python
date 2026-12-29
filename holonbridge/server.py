@@ -57,8 +57,10 @@ from .routes import (
     sparql,
     triggers,
     whoami,
+    working as working_routes,
 )
 from .scheduler import AnthropicProposer, Scheduler
+from .working_store import WorkingStores
 
 __version__ = "0.1.0"
 
@@ -84,6 +86,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # deliberately not persisted to disk: a restart should always
         # come back to "acting as no one."
         application.state.acting_as = ActingAsStore()
+        # Private on-disk stores beside Fuseki, off unless WORKING_STORE_DIR is set.
+        application.state.working = WorkingStores(
+            settings.working_store_dir,
+            max_open=settings.working_store_max_open,
+            max_copy=settings.working_store_max_copy,
+            max_total=settings.working_store_max_total,
+        )
         # Strong references to background runs. asyncio holds only a weak one,
         # so an unheld task can be collected mid-flight and the run just stops.
         application.state.tasks = set()
@@ -119,6 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await application.state.scheduler.stop()
             for task in list(application.state.tasks):
                 task.cancel()
+            await application.state.working.aclose()
             await application.state.fuseki.aclose()
 
     app = FastAPI(
@@ -165,6 +175,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(media.router)
     app.include_router(focus.router)
     app.include_router(whoami.router)
+    app.include_router(working_routes.router)
     return app
 
 

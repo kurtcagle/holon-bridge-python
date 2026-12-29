@@ -278,6 +278,17 @@ class Settings:
     export_public_base_url: str | None = None
     allow_legacy_bearer: bool = True
 
+    # Working stores (working_store.py): one private on-disk store per administrator and MCP
+    # instance, under this directory on the bridge's own host. Unset turns them off.
+    # ``max_copy`` caps one copied graph and ``max_total`` one store, in triples;
+    # ``max_open`` caps how many stores are held open at once (each costs a few MB and about
+    # 18 file descriptors); ``max_rows`` caps one query's answer.
+    working_store_dir: Path | None = None
+    working_store_max_copy: int = 200_000
+    working_store_max_total: int = 1_000_000
+    working_store_max_open: int = 16
+    working_store_max_rows: int = 10_000
+
     # Turtle handling. ``passthrough`` sends payloads to Jena unparsed, which
     # is the only safe mode for RDF 1.2 (rdflib cannot parse triple terms).
     # ``local`` pre-parses with rdflib for a faster syntax error, and will
@@ -415,6 +426,13 @@ class Settings:
             export_link_ttl=max(60, min(86_400, int(os.getenv("EXPORT_LINK_TTL", "900")))),
             export_public_base_url=os.getenv("EXPORT_PUBLIC_BASE_URL") or None,
             allow_legacy_bearer=_flag("ALLOW_LEGACY_BEARER", True),
+            working_store_dir=(
+                Path(os.environ["WORKING_STORE_DIR"]) if os.getenv("WORKING_STORE_DIR") else None
+            ),
+            working_store_max_copy=max(1, int(os.getenv("WORKING_STORE_MAX_COPY", "200000"))),
+            working_store_max_total=max(1, int(os.getenv("WORKING_STORE_MAX_TOTAL", "1000000"))),
+            working_store_max_open=max(1, int(os.getenv("WORKING_STORE_MAX_OPEN", "16"))),
+            working_store_max_rows=max(1, int(os.getenv("WORKING_STORE_MAX_ROWS", "10000"))),
             parse_mode=os.getenv("PARSE_MODE", "passthrough").strip().lower(),
             shacl_required=_flag("SHACL_REQUIRED", False),
             shacl_delta=_flag("SHACL_DELTA", True),
