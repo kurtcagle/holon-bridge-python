@@ -46,6 +46,7 @@ from . import fluree_shacl
 from .conn import Conn
 from .fuseki import FusekiClient, FusekiError
 from .params import is_iri_datatype
+from .sparql_text import Unreadable, plain_iri, tokens
 
 SH = Namespace("http://www.w3.org/ns/shacl#")
 
@@ -175,8 +176,14 @@ def _fingerprint(result: dict[str, str]) -> tuple[str, ...]:
 # string literal, but a false-positive rejection prompting a look is a far
 # safer failure than the silent no-op it replaces.
 
+# CHANGED 2026-12-29: SERVICE is refused for a different reason. A constraint that calls
+# an address runs as the store, and the address can be the store itself, so a person who
+# can write one shapes graph could read every other graph through a report.
+
 _GRAPH_KEYWORD_RE = re.compile(r"\bGRAPH\b", re.IGNORECASE)
+_SERVICE_KEYWORD_RE = re.compile(r"SERVICE", re.IGNORECASE)
 _SPARQL_CONSTRAINT_PREDICATES = (SH.select, SH.ask)
+_SPARQL_TEXT_PREDICATES = (SH.select, SH.ask, SH.construct, SH.sparqlExpr, SH.update)
 
 
 def _graph_crossing_hits(shapes_graph: Graph) -> list[tuple[str, str, list[str]]]:
@@ -199,6 +206,36 @@ def _graph_crossing_hits(shapes_graph: Graph) -> list[tuple[str, str, list[str]]
 def _describe_graph_crossing_hit(constraint: str, prop: str, owners: list[str]) -> str:
     label = ", ".join(owners) if owners else f"<{constraint}>"
     return f"{label} (sh:{prop})"
+
+
+def _calls_out(sparql: str) -> bool:
+    """Whether a constraint's text uses SERVICE. The word inside an IRI, a string, a name or a
+    comment is harmless; in a text that cannot be read with certainty it is not."""
+    if not _SERVICE_KEYWORD_RE.search(sparql):
+        return False
+    try:
+        return any(t.kind == "word" and t.text.upper() == "SERVICE" for t in tokens(sparql))
+    except Unreadable:
+        return True
+
+
+def _raise_if_calling_out(shapes_graph: Graph) -> None:
+    """Raise ``ValueError`` if a constraint could make the store call an address.
+
+    Prefix declarations count: they are pasted in front of the constraint's own text."""
+    texts = (
+        str(value)
+        for predicate in _SPARQL_TEXT_PREDICATES
+        for value in shapes_graph.objects(None, predicate)
+    )
+    pasted = any(
+        re.search(r"[<>\"\s]", str(value)) for value in shapes_graph.objects(None, SH.namespace)
+    ) or any(re.search(r"[^\w.-]", str(value)) for value in shapes_graph.objects(None, SH.prefix))
+    if pasted or any(_calls_out(text) for text in texts):
+        raise ValueError(
+            "shapes graph declares a SPARQL constraint that uses SERVICE, or a prefix that is not "
+            "a plain one -- a constraint may not make the store call another address"
+        )
 
 
 def _raise_if_graph_crossing(hits: list[tuple[str, str, list[str]]]) -> None:
@@ -228,6 +265,16 @@ def shapes_label(ref: "str | Sequence[str]") -> str:
     return ref if isinstance(ref, str) else ", ".join(ref)
 
 
+def _plain_graph(iri: str) -> str:
+    """``iri`` if it can stand between ``<`` and ``>`` in an update without changing it.
+
+    These graphs come from requests and go into ``COPY`` and ``ASK`` text. Raises
+    ``ValueError``, which every caller already turns into a client error."""
+    if not plain_iri(iri):
+        raise ValueError("a graph must be given as an absolute IRI, with no '.' or '..' steps")
+    return iri
+
+
 async def load_shapes(client: FusekiClient, conn: Conn, ref: "str | Sequence[str]") -> str:
     """The Turtle of the shapes ``ref`` names.
 
@@ -244,6 +291,8 @@ async def load_shapes(client: FusekiClient, conn: Conn, ref: "str | Sequence[str
     validate against fewer shapes than were asked for and say nothing.
     """
     names = tuple(dict.fromkeys([ref] if isinstance(ref, str) else ref))
+    for name in names:
+        _plain_graph(name)
     if len(names) == 1:
         return await client.get_graph(conn, names[0])
     merged = Graph()
@@ -296,6 +345,7 @@ def _reject_graph_crossing_constraints(
             f"shapes_graph. Parser said: {detail}"
         ) from exc
     _raise_if_graph_crossing(_graph_crossing_hits(graph))
+    _raise_if_calling_out(graph)
 
 
 async def validate_full(
@@ -332,6 +382,8 @@ async def validate_full(
     """
     if fluree_shacl.is_fluree(conn):
         fluree_shacl.reject_reduction(reduction_rule_id)
+    if target_graph:
+        _plain_graph(target_graph)
     shapes = await load_shapes(client, conn, shapes_graph)
     if not shapes.strip():
         raise ValueError(f"shapes graph <{shapes_label(shapes_graph)}> is empty or absent")
@@ -411,6 +463,7 @@ async def validate_delta(
     """
     if fluree_shacl.is_fluree(conn):
         fluree_shacl.reject_reduction(reduction_rule_id)
+    _plain_graph(target_graph)
     shapes = await load_shapes(client, conn, shapes_graph)
     if not shapes.strip():
         raise ValueError(f"shapes graph <{shapes_label(shapes_graph)}> is empty or absent")

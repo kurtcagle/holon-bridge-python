@@ -26,7 +26,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .acl import authorize_query, check_replace, check_write, is_admin
+from .acl import analyse_graph_refs, authorize_query, check_replace, check_write, is_admin
 from .conn import Conn
 from .named_queries import NamedQuery, apply_query_params
 from .named_rules import NamedRule, RuleError, bind_rule
@@ -98,6 +98,18 @@ async def authorize_reads(
         raise TriggerDenied(401, "unresolved identity")
     if await is_admin(query_fn, conn.holons_graph, person=person):
         return
+    analysis = analyse_graph_refs(sparql)
+    if analysis is not None and PROBE_FOCUS in analysis.all_refs:
+        # The focus names a graph. The probe clears; the graph it will be is not known yet.
+        reason = "it reads the graph that the focus names, which is not known until it runs"
+        raise TriggerDenied(
+            403,
+            {
+                "error": f"{label}_not_readable",
+                "message": f"{label} {ident!r} cannot be checked: {reason}. Name each graph",
+            },
+            reason=reason,
+        )
     decision = await authorize_query(
         query_fn,
         conn.holons_graph,

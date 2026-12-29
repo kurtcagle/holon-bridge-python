@@ -120,8 +120,10 @@ from ..params import (
     substitute_stand_ins,
 )
 from ..sparql_kind import classify, form
+from ..sparql_text import plain_iri
 from ..toolset import bind_persona_param, resolve_reachable
 from ..turtle import literal
+from .graphs import authorize_graph_read
 
 router = APIRouter(tags=["named-queries"])
 KIND = "named-queries"
@@ -396,6 +398,9 @@ async def run_named_query(
 
     graph = body.graph or query.target_graph
     kind = classify(bound.sparql)
+    if kind != "update" and body.graph and body.graph != query.target_graph:
+        # The definition was checked when it was registered; this graph is the caller's choice.
+        await authorize_graph_read(body.graph, conn, client, animus)
 
     dataset: dict[str, object] = {}
     if view is not None and kind != "update":
@@ -463,6 +468,25 @@ async def reload_named_queries(
 # --- registration ---------------------------------------------------------
 
 
+def _declared(body: RegisterNamedQueryRequest) -> dict[str, Parameter]:
+    return {
+        p.name: Parameter(name=p.name, datatype=p.datatype, default=p.default)
+        for p in body.params
+    }
+
+
+def _is_update(body: RegisterNamedQueryRequest) -> bool:
+    """Whether the body will run as an update, asked of the text that will run.
+
+    ``run`` classifies the text with its values in. Asked of the raw body, the answer can
+    differ: in ``PREFIX a: {{p}} DROP ...`` a placeholder hides the keyword, so the body
+    registered as "unknown", with no check, and then ran as an update."""
+    return "update" in {
+        classify(body.sparql),
+        classify(substitute_stand_ins(body.sparql, _declared(body)).sparql),
+    }
+
+
 async def _authorize_update_body_refs(
     body: RegisterNamedQueryRequest, conn: ConnDep, client: ClientDep, animus: AnimusDep
 ) -> None:
@@ -491,11 +515,7 @@ async def _authorize_update_body_refs(
     now refused, as it is on the raw update route; wholesale operations need
     replace access and default-graph writes are admin-only, as there.
     """
-    declared = {
-        p.name: Parameter(name=p.name, datatype=p.datatype, default=p.default)
-        for p in body.params
-    }
-    stand_ins = substitute_stand_ins(body.sparql, declared)
+    stand_ins = substitute_stand_ins(body.sparql, _declared(body))
     if stand_ins.failed:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
@@ -651,7 +671,12 @@ async def register_named_query(
             status.HTTP_403_FORBIDDEN, detail=f"{decision.reason} (graph: {registry})"
         )
 
-    if classify(body.sparql) == "update":
+    if body.target_graph and not plain_iri(body.target_graph):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail="target_graph must be an absolute IRI, with no '.' or '..' steps",
+        )
+    if _is_update(body):
         await _authorize_update_body_refs(body, conn, client, animus)
 
     registered_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -678,7 +703,7 @@ async def register_named_query(
         "id": body.id,
         "iri": node_iri,
         "graph": registry,
-        "kind": classify(body.sparql),
+        "kind": "update" if _is_update(body) else classify(body.sparql),
         **({"holon": view.holon.holon} if view is not None else {}),
     }
 

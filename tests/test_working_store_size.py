@@ -98,6 +98,7 @@ def update(store, text):
         ("DELETE DATA { GRAPH <urn:notes> { <urn:a> <urn:b> 1 } }", 2),
         ("DELETE DATA { GRAPH <urn:notes> { <urn:a> <urn:b> 01, 1, 7 } }", 2),
         ("DELETE DATA { <urn:a> <urn:b> 1 }", 3),
+        ("PREFIX : <urn:> INSERT DATA { :it\\'s :b '} ; CLEAR ALL ; {' }", 4),
         ("DELETE DATA { GRAPH <urn:notes> { <urn:a> <urn:b> 1 } };\r\nDELETE DATA { GRAPH <urn:notes> { <urn:a> <urn:b> 1, 2 } }", 1),
     ],
 )
@@ -124,6 +125,7 @@ def test_naming_triples_keeps_the_size_exact_without_a_scan(store, text, size):
         ("MOVE <urn:notes> TO <urn:two>", 3),
         ("INSERT DATA { <urn:a> <urn:b> 1 } ; DELETE DATA { <urn:a> <urn:b> 1 }", 3),
         ("INSERT DATA { <urn:a> <urn:b> 1 } ; CLEAR ALL", 0),
+        ("INSERT DATA { <urn:a> <urn:b> 1 } # c\r; CLEAR ALL", 0),
         ("PREFIX : <urn:> INSERT DATA { :a :b 1 } ; COPY:notes TO:two", 7),
         ("PREFIX : <urn:> INSERT DATA { :a :b 1 } ; COPY :notes TO :two ;", 7),
     ],

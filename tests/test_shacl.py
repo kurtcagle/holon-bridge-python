@@ -269,13 +269,25 @@ async def test_unparseable_shapes_are_refused_before_touching_fuseki(fn):
 
 
 @pytest.mark.parametrize("mode", ["full", "delta"])
-def test_validate_route_returns_400_not_500_for_unparseable_shapes(mode):
+def test_validate_route_returns_400_not_500_for_unparseable_shapes(mode, monkeypatch):
     from fastapi.testclient import TestClient
 
+    from holonbridge.acl import AclDecision, Animus
     from holonbridge.config import Settings
+    from holonbridge.deps import require_animus
+    from holonbridge.routes import holon_routes
     from holonbridge.server import create_app
 
+    async def readable(graph, *_args):
+        return graph
+
+    async def nobody(*_args, **_kwargs):
+        return AclDecision(False, "no grant")
+
+    monkeypatch.setattr(holon_routes, "authorize_graph_read", readable)
+    monkeypatch.setattr(holon_routes, "check_write", nobody)
     app = create_app(Settings(bearer_token="test-token"))
+    app.dependency_overrides[require_animus] = lambda: Animus("x", "GitHubIdentity", person="urn:ds:person:x")
     with TestClient(app) as http:
         class _Stub(FakeClient):
             async def aclose(self):

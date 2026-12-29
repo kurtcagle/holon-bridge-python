@@ -16,6 +16,7 @@ from typing import Any
 from ..conn import Conn
 from ..fuseki import FusekiClient, FusekiError
 from ..rdfutil import collect, local_name, pick
+from ..sparql_text import fits_iri
 from ..turtle import literal
 from .model import Delivery, ProjectionHook, stamp
 from .vocab import HOOK_CLASS_SUFFIX, PROJ, XSD, scope_graph
@@ -250,6 +251,8 @@ WHERE {{ GRAPH <{graph}> {{ <{iri}> ?p ?o }} }}""",
 
     async def delivery(self, conn: Conn, delivery_id: str) -> Delivery | None:
         graph = conn.graph("projection-log")
+        if not fits_iri(delivery_id):
+            return None  # no delivery has such an id, and it would change the query
         iri = f"urn:{conn.dataset}:delivery:{delivery_id}"
         rows = (
             await self._client.select(

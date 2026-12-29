@@ -50,6 +50,7 @@ from datetime import datetime, timezone
 
 from .conn import Conn
 from .fuseki import FusekiClient
+from .sparql_text import fits_iri
 from .turtle import escape_literal
 
 SEQ_NS = "https://w3id.org/holon/sequence/"
@@ -75,6 +76,17 @@ class MintedId:
     iri: str
 
 
+class BadSequenceName(SequenceError):
+    """A name, prefix or authoriser that cannot be written into an IRI."""
+
+
+def _counter(name: str) -> str:
+    """The IRI of a sequence. ``name`` comes from a request and goes into an update."""
+    if not fits_iri(name):
+        raise BadSequenceName("a sequence name must fit in an IRI")
+    return f"{SEQ_NS}{name}"
+
+
 async def mint(
     client: FusekiClient,
     conn: Conn,
@@ -98,8 +110,10 @@ async def mint(
     """
 
     graph = conn.graph("sequences")
-    counter = f"{SEQ_NS}{name}"
+    counter = _counter(name)
     label = prefix if prefix is not None else name
+    if not fits_iri(label) or not fits_iri(authorised_by or ""):
+        raise BadSequenceName("prefix and authorised_by must fit in an IRI")
 
     for _ in range(attempts):
         current = await _read(client, conn, graph=graph, counter=counter)
@@ -172,7 +186,7 @@ INSERT DATA {{
 async def peek(client: FusekiClient, conn: Conn, *, name: str) -> int:
     """Current value of a sequence without advancing it."""
     return await _read(
-        client, conn, graph=conn.graph("sequences"), counter=f"{SEQ_NS}{name}"
+        client, conn, graph=conn.graph("sequences"), counter=_counter(name)
     )
 
 

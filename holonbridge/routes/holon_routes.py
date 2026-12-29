@@ -27,11 +27,12 @@ from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
+from .. import audit
 from .. import delegation as dg
 from .. import holon_catalog as hc
 from .. import sequence as sequence_mod
 from .. import shacl as shacl_mod
-from ..acl import holon_read_gate
+from ..acl import check_write, holon_read_gate
 from ..databook import DataBook
 from ..deps import AnimusDep, BanksDep, ClientDep, ConnDep, PersonasDep, SettingsDep
 from ..fuseki import FusekiError
@@ -39,8 +40,10 @@ from ..holon import PROJECTION_MODES, AsOfUnsupportedError, get_holon
 from ..holon_holder import resolve_holder
 from ..ingest import write_turtle_to_graph
 from ..persona_scope import SCOPED_ROLES, resolve_scope_graphs
+from ..sparql_text import fits_iri
 from ..jsonld import json_ld_to_turtle
 from ..turtle import TurtleSyntaxError, parse
+from .graphs import authorize_graph_read
 
 router = APIRouter(tags=["holon"])
 
@@ -111,6 +114,8 @@ async def holon(
             status.HTTP_400_BAD_REQUEST,
             detail=f"projection_mode must be one of {', '.join(PROJECTION_MODES)}",
         )
+    if not fits_iri(iri):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="iri is not a usable IRI")
     persona, _persona_source = personas.get(person_id=animus.person, dataset=conn.dataset)
 
     # A holon with a catalog entry is read from its own and referenced graphs;
@@ -414,8 +419,32 @@ class ValidateRequest(BaseModel):
 
 @router.post("/validate")
 async def validate(
-    body: ValidateRequest, conn: ConnDep, client: ClientDep, settings: SettingsDep
+    body: ValidateRequest,
+    conn: ConnDep,
+    client: ClientDep,
+    settings: SettingsDep,
+    animus: AnimusDep,
 ) -> dict:
+    """Check a payload, alone or merged with a graph, against shapes. Writes nothing.
+
+    CHANGED 2026-12-29: needs a resolved identity, and that person must be able to read
+    or write ``target_graph`` and ``shapes_graph``. A report quotes the values it finds, so
+    a validation is a read of both; before this the route asked nothing about the caller.
+    Writing is enough because a write validates the same way and returns the same report.
+    """
+
+    async def query_fn(q: str) -> dict:
+        return await client.select(conn, q)
+
+    for graph in (body.target_graph, body.shapes_graph):
+        if graph and not (
+            animus.person
+            and (
+                await check_write(query_fn, conn.holons_graph, person=animus.person, target=graph)
+            ).allowed
+        ):
+            await authorize_graph_read(graph, conn, client, animus)
+    audit.annotate(graphs=[g for g in (body.target_graph, body.shapes_graph) if g])
     shapes_graph = body.shapes_graph or conn.shapes_graph
 
     mode = body.mode
@@ -501,6 +530,8 @@ async def mint(body: MintRequest, conn: ConnDep, client: ClientDep) -> dict:
             prefix=body.prefix,
             pad=body.pad,
         )
+    except sequence_mod.BadSequenceName as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except sequence_mod.SequenceError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except FusekiError as exc:
@@ -518,6 +549,8 @@ async def mint(body: MintRequest, conn: ConnDep, client: ClientDep) -> dict:
 async def peek(name: str, conn: ConnDep, client: ClientDep) -> dict:
     try:
         value = await sequence_mod.peek(client, conn, name=name)
+    except sequence_mod.BadSequenceName as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except FusekiError as exc:
         raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
     return {"sequence": name, "value": value, "graph": conn.graph("sequences")}

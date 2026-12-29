@@ -15,42 +15,48 @@ predicate that is a variable or a property path, and whole-graph operations
 
 from __future__ import annotations
 
+import re
+
 from rdflib import Graph, URIRef, Variable
 
+from .sparql_text import plain_iri
 from .turtle import looks_like_rdf12
 
-__all__ = ["turtle_graph", "turtle_predicates", "turtle_subjects", "update_predicates", "update_subjects"]
+__all__ = ["turtle_graph", "turtle_predicates", "turtle_subjects", "update_predicates", "update_subjects", "update_unreadable"]
 
 
-def turtle_predicates(turtle: str) -> frozenset[str] | None:
-    """Every predicate used in ``turtle``, or ``None`` if it can't be read."""
+def turtle_graph(turtle: str) -> Graph | None:
+    """``turtle`` parsed, or ``None`` if it can't be read as the store will read it.
+
+    CHANGED 2026-12-29: ``None`` also for text that rdflib reads and Jena reads
+    differently: a comment that ends in a bare carriage return, which hides what
+    follows it from rdflib, and a subject or predicate that Jena would resolve to
+    another IRI (``https://h/x/../holon``)."""
     if not turtle or looks_like_rdf12(turtle):
-        return None if turtle else frozenset()
+        return None if turtle else Graph()
+    if "#" in turtle and re.search(r"\r(?!\n)", turtle):
+        return None
     try:
         graph = Graph().parse(data=turtle, format="turtle")
     except Exception:  # noqa: BLE001 - any failure means "could not tell"
         return None
-    return frozenset(str(p) for p in set(graph.predicates()))
-
-
-def turtle_graph(turtle: str) -> Graph | None:
-    """``turtle`` parsed, or ``None`` if it can't be read (same rule as the others)."""
-    if not turtle or looks_like_rdf12(turtle):
-        return None if turtle else Graph()
-    try:
-        return Graph().parse(data=turtle, format="turtle")
-    except Exception:  # noqa: BLE001 - any failure means "could not tell"
+    named = {*graph.subjects(), *graph.predicates()}
+    if not all(plain_iri(str(term)) for term in named if isinstance(term, URIRef)):
         return None
+    return graph
+
+
+def turtle_predicates(turtle: str) -> frozenset[str] | None:
+    """Every predicate used in ``turtle``, or ``None`` if it can't be read."""
+    graph = turtle_graph(turtle)
+    return None if graph is None else frozenset(str(p) for p in set(graph.predicates()))
 
 
 def turtle_subjects(turtle: str) -> frozenset[str] | None:
     """Every IRI subject in ``turtle`` (blank nodes are not holons), or ``None``
     if it can't be read. Same rule as :func:`turtle_predicates`: only answer when sure."""
-    if not turtle or looks_like_rdf12(turtle):
-        return None if turtle else frozenset()
-    try:
-        graph = Graph().parse(data=turtle, format="turtle")
-    except Exception:  # noqa: BLE001 - any failure means "could not tell"
+    graph = turtle_graph(turtle)
+    if graph is None:
         return None
     return frozenset(str(s) for s in set(graph.subjects()) if isinstance(s, URIRef))
 
@@ -134,3 +140,15 @@ def update_subjects(update: str) -> tuple[frozenset[str], bool]:
                 else:
                     complete = False
     return frozenset(found), complete
+
+
+def update_unreadable(update: str) -> bool:
+    """Whether what an update names cannot be told: rdflib cannot parse it (RDF 1.2
+    syntax), or it names a subject that Jena would resolve to another IRI."""
+    from rdflib.plugins.sparql.parser import parseUpdate  # noqa: PLC0415
+
+    try:
+        parseUpdate(update)
+    except Exception:  # noqa: BLE001
+        return True
+    return not all(plain_iri(iri) for iri in update_subjects(update)[0])

@@ -567,7 +567,7 @@ def test_anything_that_would_fetch_is_refused(text):
     ],
 )
 def test_the_words_alone_are_harmless(text):
-    refuse_egress(text)
+    refuse_egress(text, update=False)
 
 
 def test_the_routes_refuse_them(alice):

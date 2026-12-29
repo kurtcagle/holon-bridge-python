@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-evidence-routing
 title: "Evidence Is Not a Command: Routing Evidence and Commands in HolonBridge"
 type: databook
-version: 1.1.0
+version: 1.2.0
 created: 2026-12-03
-updated: 2026-12-03
+updated: 2026-12-29
 author:
   - name: Kurt Cagle
     iri: https://holongraph.com/people/kurt-cagle
@@ -81,7 +81,15 @@ anything else.
 - It is refused, not partly merged, so what a reviewer approves is what lands. Kurt chose
   this on 2026-12-03; the first version (PR #127) diverted the fluent part into
   `hev:DivertedClaim` nodes and merged the rest, and that machinery has been removed.
-- Turtle that does not parse is passed to the write path, which gives its ordinary error.
+- A candidate that **cannot be read is refused**: `422 evidence_unreadable`, and it stays
+  Pending. Until 2026-12-29 it was passed on to the write path, which was wrong: rdflib reads
+  only RDF 1.1, so a candidate using RDF 1.2 went unchecked.
+- The text is read by an RDF 1.2 parser (pyoxigraph, now a dependency), and IRIs are compared
+  as Jena resolves them.
+- A fluent value that is only **quoted** in a triple term
+  (`ex:claim rdf:reifies <<( ex:stock holon:currentValue 99 )>>`) is a record of a claim, not
+  state, and is let through. Stating it as well, with `{| ... |}` or `~`, is refused.
+  `REFUSE_QUOTED_STATE` in `evidence.py` changes this.
 - A candidate that is already decided is reported as decided (409), not as carrying fluent
   state.
 
@@ -148,8 +156,11 @@ Open:
 
 ## 8. Limits and what was not verified
 
-- Tested against the in-memory rdflib store, not a live Fuseki. A refusal writes nothing, so
-  there is no multi-operation update to be atomic on Jena.
+- Approval is tested against the in-memory rdflib store. What the check reads is compared with
+  what Jena stores in `tests/test_evidence_jena.py`, run on Fuseki 6.2.0. A refusal writes
+  nothing, so there is no multi-operation update to be atomic on Jena.
+- Refused although Jena would take it: a triple term holding a string in triple quotes, which
+  pyoxigraph 0.5.14 does not read. Write the string in single quotes with `\n`.
 - A candidate staged before this change and approved after it is checked like any other.
 - Pending candidates that already carry fluent state, if any exist in a live dataset, will
   now be refused on approval. Nothing here scans for them.
