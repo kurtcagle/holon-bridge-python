@@ -281,7 +281,9 @@ def test_only_the_newest_few_exports_are_kept(make, stub, snaps):
 
     ids = [do_export(c).json()["export"] for _ in range(3)]
 
-    assert [p.name for p in zips(snaps)] == [f"{i}.trig.zip" for i in sorted(ids)[1:]]
+    # Sorted as file names, like zips(): "…02Z-2.trig.zip" comes before "…02Z.trig.zip", though the
+    # ids sort the other way. It matters when a second turns over between the first two exports.
+    assert [p.name for p in zips(snaps)] == sorted(f"{i}.trig.zip" for i in sorted(ids)[1:])
 
 
 def make_old_exports(snaps: Path, *ids: str) -> None:

@@ -150,7 +150,7 @@ class _Caller:
 
     async def hidden(self) -> frozenset[str]:
         """Copies from datasets the caller no longer administers."""
-        sources = await self.run(lambda s: s.sources())
+        sources = await self.run(lambda s: s.sources(), op="sources")
         barred = set()
         for bank, dataset in {(x["bank"], x["dataset"]) for x in sources.values()}:
             if await self.source(bank, dataset) is None:
@@ -210,7 +210,7 @@ async def _gate(
 
 async def _visible_copy(caller: _Caller, graph: str) -> tuple[Conn, Animus]:
     """Where a working copy came from, refused if the caller no longer administers it."""
-    source = (await caller.run(lambda s: s.sources())).get(graph)
+    source = (await caller.run(lambda s: s.sources(), op="sources")).get(graph)
     if source is None:
         raise _http(
             WorkingStoreError(
@@ -255,7 +255,7 @@ async def describe(
         hidden = await caller.hidden()
     except FusekiError as exc:
         raise _backend(exc) from exc
-    return await caller.run(lambda s: s.describe(hidden=hidden))
+    return await caller.run(lambda s: s.describe(hidden=hidden), op="describe")
 
 
 @router.post("/check-out")
@@ -292,7 +292,8 @@ async def check_out(
             dataset=conn.dataset,
             person=animus.person,
             discard_changes=body.discard_changes,
-        )
+        ),
+        op="check_out",
     )
     out["pushable"] = role is None
     if role:
@@ -315,6 +316,7 @@ async def query(
         raise _backend(exc) from exc
     return await caller.run(
         lambda s: s.query(body.query, hidden=hidden, limit=settings.working_store_max_rows),
+        op="query",
         timeout=settings.request_timeout,
     )
 
@@ -330,7 +332,7 @@ async def update(
         hidden = await caller.hidden()
     except FusekiError as exc:
         raise _backend(exc) from exc
-    return await caller.run(lambda s: s.update(body.update, hidden=hidden))
+    return await caller.run(lambda s: s.update(body.update, hidden=hidden), op="update")
 
 
 @router.get("/changes")
@@ -346,7 +348,7 @@ async def changes(
         await _visible_copy(caller, graph)
     except FusekiError as exc:
         raise _backend(exc) from exc
-    return await caller.run(lambda s: s.changes(graph).summary(limit))
+    return await caller.run(lambda s: s.changes(graph).summary(limit), op="changes")
 
 
 @router.post("/discard")
@@ -361,7 +363,7 @@ async def discard(
         caller = await _gate(request, conn, client, animus, settings, banks)
     except FusekiError as exc:
         raise _backend(exc) from exc
-    return await caller.run(lambda s: s.discard(body.graph))
+    return await caller.run(lambda s: s.discard(body.graph), op="discard")
 
 
 @router.post("/push")
@@ -377,11 +379,11 @@ async def push(
         request.state.conn, request.state.animus = source, person
         audit.annotate(graphs=[body.graph], write_mode="changes")
 
-        proposed, _record = await caller.run(lambda s: s.begin_push(body.graph))
+        proposed, _record = await caller.run(lambda s: s.begin_push(body.graph), op="begin_push")
         try:
             return await _push(caller, source, person, proposed, body)
         finally:
-            await caller.run(lambda s: s.end_push())
+            await caller.run(lambda s: s.end_push(), op="end_push")
     except FusekiTimeout as exc:
         raise _refuse(
             504,
@@ -497,7 +499,9 @@ async def _refresh(caller: _Caller, conn: Conn, graph: str, animus: Animus) -> d
     failure here is reported in the answer and never raised."""
     try:
         content = await caller.client.get_graph_ntriples(conn, graph)
-        return await caller.run(lambda s: s.finish_push(graph, content, person=animus.person))
+        return await caller.run(
+            lambda s: s.finish_push(graph, content, person=animus.person), op="finish_push"
+        )
     except Exception:
         log.exception("push to <%s> landed, but the working copy could not be refreshed", graph)
         return None

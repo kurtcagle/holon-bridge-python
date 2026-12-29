@@ -1429,6 +1429,15 @@ the authority. Needs the `working` extra (`pip install -e ".[working]"`).
   blank-node structures, RDF 1.2 annotations included, are fine.
 - **Access is checked on every use.** Lose admin on a dataset and the copies from it disappear.
 - **`SERVICE` and `LOAD` are refused.** Oxigraph would run them from inside the bridge process.
+- **The size is exact and seldom counted.** Oxigraph finds the size of a store by scanning it, so
+  the bridge counts once after a store opens and then keeps the figure up to date. An update made
+  only of `INSERT DATA`, or only of `DELETE DATA`, costs a lookup for each triple it names. Any
+  other update is followed by one scan. `WORKING_STORE_MAX_TOTAL` is checked before an update
+  runs, so a single update can go past it.
+- **Every call is timed in the log** at INFO: `working-store op=update result=ok pool_ms=0.1
+  lock_ms=0.0 work_ms=0.4 triples=512 rows=-`. A high `lock_ms` or `pool_ms` is a queue; a high
+  `work_ms` is a slow operation. No SPARQL, graph names, triples or owner. `triples=-` means
+  the store has not been counted since it opened.
 - **Not backed up.** The stores are outside Fuseki's nightly backup, and one process at a time
   can open them.
 
