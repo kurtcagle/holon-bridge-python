@@ -128,7 +128,7 @@ Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 | `POST` | `/graph/push` | Ingest Turtle (or JSON-LD with `format=json-ld`); `mode=merge\|replace`; optional SHACL gate |
 | `DELETE` | `/graph?iri=` | Drop a named graph |
 | `GET` | `/holon?iri=` | Holon projected as a DataBook |
-| `POST` | `/validate` | SHACL report; `mode=auto\|full\|delta` |
+| `POST` | `/validate` | SHACL report; `mode=auto\|full\|delta`. Needs read or write access to the graphs it names |
 | `GET` | `/named-queries` | Registered queries, `?vocabulary=hb\|hquery`, `?filter=` |
 | `GET` | `/named-query/{id}` | Full definition including the SPARQL body |
 | `POST` | `/named-query/{id}/run` | Bind parameters and execute; `dry_run` returns the bound query |
@@ -1413,7 +1413,7 @@ no way to drop a dataset, so removing one stays a deliberate step in Fuseki.
 
 With `WORKING_STORE_DIR` set, each administrator gets a small on-disk pyoxigraph store inside
 the bridge, one per MCP instance. Copy graphs into it, change them, compare, push. Fuseki stays
-the authority. Needs the `working` extra (`pip install -e ".[working]"`).
+the authority.
 
 - **What a store is keyed by:** the signed-in login and `X-Holon-Instance`, which the MCP server
   sends from `HOLONBRIDGE_INSTANCE`. Not the Person IRI, which differs between datasets, because
@@ -1429,6 +1429,9 @@ the authority. Needs the `working` extra (`pip install -e ".[working]"`).
   blank-node structures, RDF 1.2 annotations included, are fine.
 - **Access is checked on every use.** Lose admin on a dataset and the copies from it disappear.
 - **`SERVICE` and `LOAD` are refused.** Oxigraph would run them from inside the bridge process.
+  It needs no space after a keyword, so a prefix whose name contains `service` (or `load`, in an
+  update) is refused too: rename the prefix. In strings, IRIs, comments and variables the words
+  are fine.
 - **The size is exact and seldom counted.** Oxigraph finds the size of a store by scanning it, so
   the bridge counts once after a store opens and then keeps the figure up to date. An update made
   only of `INSERT DATA`, or only of `DELETE DATA`, costs a lookup for each triple it names. Any

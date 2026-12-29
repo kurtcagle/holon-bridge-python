@@ -106,6 +106,7 @@ from ..pipeline import (
 from ..toolset import resolve_reachable
 from ..triggers import propose_pipeline_candidate
 from ..turtle import literal
+from .graphs import authorize_graph_read
 
 log = logging.getLogger("holonbridge.routes.pipeline")
 
@@ -635,6 +636,9 @@ async def ingest(
     type, profiles) next to what the bridge *observed* (sender, time, payload
     hash, landing graph); a named trigger can dispatch on it. See
     ``holonbridge.packet``.
+
+    CHANGED 2026-12-29: a `source_graph` must be one the caller may read, by
+    the rules of ``GET /graph``. It is copied into a graph they can write.
     """
     sources = (body.turtle, body.databook, body.source_graph, body.source_url)
     if sum(bool(s) for s in sources) != 1:
@@ -642,6 +646,8 @@ async def ingest(
             status.HTTP_400_BAD_REQUEST,
             detail="supply exactly one of turtle, databook, source_graph, or source_url",
         )
+    if body.source_graph:
+        await authorize_graph_read(body.source_graph, conn, client, animus)
 
     store = MessageStore(client)
     message = Message(

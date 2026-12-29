@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.60
+version: 1.0.62
 created: 2026-09-27
 updated: 2026-12-29
 author:
@@ -45,6 +45,33 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-29 (graph permissions, read the way Jena reads a query)
+
+- **`/sparql/*`: the graphs a query names are now found the way Jena finds them.** The check used rdflib alone, and the
+  two do not read every text alike. A second reader (`holonbridge.sparql_text`) splits a text into tokens by Jena's own
+  rules, for RDF 1.2 too, and what either reader finds counts. The `graph` field is checked like a graph in the query.
+- **New refusals to know about.** For everyone: a comment that ends in a carriage return with no line feed, keywords
+  with no space between them, and a graph whose IRI is relative or holds `..`, unless a plain `BASE` settles it. For
+  everyone but administrators: `SERVICE`, and a `DESCRIBE` that does not say `FROM` which graphs. The message says what
+  to change. RDF 1.2 queries and updates with prefixed graph names, refused until now, are accepted.
+- **Other requests that name a graph are checked too.** `/validate` needs an identity, and read or write access to the
+  graphs it names. `/graph-op` copy and add, and `/ingest` with `source_graph`, need read access to the source. So does
+  `graph` when running a stored query or projection. A graph, sequence name or id that is not usable as an IRI is a 400.
+- A stored query whose first keyword follows a parameter is now checked as an update when it is one. A shape may not
+  use `SERVICE`. A trigger's rule or condition may not take a graph's name from its focus, unless an administrator
+  defines it. A holon frozen by its lifecycle also refuses a SPARQL update that cannot be read as RDF 1.1.
+
+### 2026-12-29 (two checks that could be passed by)
+
+- **Working stores: `SERVICE` and `LOAD` are now refused however they are written.** Some spellings were missed, so an
+  administrator's query could make the bridge fetch an address. New refusals to know about: a prefix whose name
+  contains `service` (or `load`, in an update), and either word anywhere in a query where a less-than sign cannot be
+  told from the start of an IRI. The message says what to change.
+- **Approving evidence: RDF 1.2 candidates are now checked for fluent state.** They were read with rdflib, which knows
+  only RDF 1.1, and a candidate it could not read was not checked. One that cannot be read is now refused (422
+  `evidence_unreadable`) and stays Pending. A fluent value that is only quoted in a triple term is still let through.
+- pyoxigraph is now a dependency and no longer an extra. The `working` extra still installs.
 
 ### 2026-12-29 (faster writes in the working store, and timings)
 
@@ -1283,6 +1310,18 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-29-d a hb:ReleaseNote ;
+    dcterms:date "2026-12-29"^^xsd:date ;
+    rdfs:label "Graph permissions, read the way Jena reads a query" ;
+    dcterms:description "holonbridge.sparql_text tokenises SPARQL 1.2 as Jena's scanner does and reports every graph a query or update names, resolving PREFIX and BASE, and raises Unreadable for text that two readers could split or resolve differently. acl.analyse_graph_refs unions it with the rdflib algebra walk and replaces the keyword search used for RDF 1.2. SERVICE is admin-only like LOAD; DESCRIBE with no FROM, graph or holon is admin-only; the graph field of /sparql/select and /sparql/construct is authorised. check_write and check_replace refuse a target that is not a plain absolute IRI. /validate needs an identity and read or write access to target_graph and shapes_graph; /graph-op copy and add, /ingest source_graph, and the graph field of named-query and named-projection runs need read access. Named-query registration classifies the text with its parameters filled in. Shapes that use SERVICE are refused. authorize_reads refuses a stored text whose graph is its focus. The structural freeze treats Turtle or updates that rdflib cannot read, or reads differently from Jena, as unreadable. Compared with Jena 6.2.0's parser on random texts." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pulls> .
+
+hb:release-2026-12-29-c a hb:ReleaseNote ;
+    dcterms:date "2026-12-29"^^xsd:date ;
+    rdfs:label "Two checks that could be passed by" ;
+    dcterms:description "working_store.refuse_egress follows the SPARQL grammar's tokens (comments ending at a carriage return, keywords joined to a prefixed name, less-than signs, escapes in names) and refuses when it cannot tell. evidence.fluent_state_triples reads candidates with pyoxigraph as RDF 1.2, resolves IRIs as Jena does, and raises UnreadableEvidence for text it cannot read; approve_candidate then raises CandidateUnreadable and POST /candidate/{id}/approve answers 422 evidence_unreadable, with nothing merged. Fluent state quoted in a triple term but not stated is let through (evidence.REFUSE_QUOTED_STATE). pyoxigraph moves from the 'working' extra to the dependencies. The evidence check was compared with Jena Fuseki 6.2.0." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pulls> .
 
 hb:release-2026-12-29-a a hb:ReleaseNote ;
     dcterms:date "2026-12-29"^^xsd:date ;

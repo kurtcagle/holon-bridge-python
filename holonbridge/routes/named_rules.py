@@ -42,6 +42,7 @@ from ..named_rules import (
 )
 from ..params import ParameterError
 from ..toolset import bind_persona_param, resolve_reachable
+from .graphs import authorize_graph_read
 from .holon_scope import holon_view, scope_dataset
 
 router = APIRouter(tags=["named-rules"])
@@ -478,10 +479,12 @@ async def graph_op(
 
     Same fail-closed, admin-bypass-only default as `check_write`/
     `check_replace` everywhere else: absence of a matching grant is a
-    403, never a silent allow. `source` is never itself read-gated here —
-    consistent with every other write path in this codebase, which checks
-    only the destination a write lands in, not where the content
-    originated.
+    403, never a silent allow.
+
+    CHANGED 2026-12-29: `copy` and `add` also need the caller to be able to
+    read `source`, by the rules of `GET /graph`. They were not checked, so
+    write access to any one graph was read access to every graph: copy it into
+    your own and read it there.
     """
     if animus.person is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="unresolved identity")
@@ -493,6 +496,9 @@ async def graph_op(
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, detail=f"source is required for {op}"
         )
+
+    if op in {"copy", "add"}:
+        await authorize_graph_read(body.source, conn, client, animus)
 
     if op in {"create", "add"}:
         await _require_graph_grant(check_write, conn, client, animus.person, body.target)

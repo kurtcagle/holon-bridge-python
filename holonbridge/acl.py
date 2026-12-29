@@ -11,13 +11,12 @@ Two things this module is deliberately *not*:
 - Not a SPARQL engine. ``query_fn`` is injected so this can run against a
   real Fuseki backend in production and an in-memory graph in tests without
   the decision logic caring which.
-- Not a full SPARQL sandbox. ``extract_graph_refs`` finds every graph this
-  library's own parser can see referenced in a query -- GRAPH clauses,
-  FROM/FROM NAMED, SERVICE targets, and INSERT/DELETE/USING/WITH clauses in
-  an update. It cannot see through property paths that construct IRIs
-  dynamically, nested subqueries the parser rejects, or a federated SERVICE
-  call to an endpoint outside this store. Treat a parse failure as "assume
-  the worst", never as "assume the best" -- see ``authorize_query``.
+- Not a full SPARQL sandbox. ``analyse_graph_refs`` finds every place a
+  query or update can name a graph, read the way Jena reads it (see
+  ``sparql_text``). What a query reaches without naming it -- a graph taken
+  from a variable, another address through SERVICE, every graph through
+  DESCRIBE -- is left to administrators. Treat text that cannot be read as
+  "assume the worst", never as "assume the best" -- see ``authorize_query``.
 """
 
 from __future__ import annotations
@@ -27,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Iterable
 
 from . import audit, delegation, holon_catalog
+from .sparql_text import Unreadable, graph_use, plain_iri
 
 # A query function: given a SPARQL SELECT/ASK string, return SPARQL-JSON
 # bindings (the same shape python's own FusekiClient.select already returns).
@@ -355,6 +355,11 @@ async def owner_exists(query_fn: QueryFn, holons_graph: str) -> bool:
 # check_invoke: no delegation reaches wholesale replace, and a delegation
 # names graphs, never a Persona-wide ReadGrant or an invocable.
 
+#: A target goes into the grant query, and often into the update that follows, as ``<target>``.
+#: One that is not a plain IRI could end the brackets early, or be another graph to Jena.
+_NOT_A_GRAPH = "the graph to write must be given as an absolute IRI, with no '.' or '..' steps"
+
+
 async def _denied_by_override(
     query_fn: QueryFn, holons_graph: str, *, target: str, person: str
 ) -> bool:
@@ -480,6 +485,8 @@ async def check_write(
     differently."""
     # The audit graph is written by the bridge itself and by nobody else,
     # admins included -- so this comes before the admin bypass.
+    if not plain_iri(target):
+        return AclDecision(False, _NOT_A_GRAPH, person)
     if audit.is_audit_graph(target, holons_graph):
         return AclDecision(False, "the audit graph is written only by the bridge itself", person)
     if holon_catalog.is_catalog_graph(target, holons_graph):
@@ -563,6 +570,8 @@ async def check_replace(
     CHANGED 2026-12-02: a holon-level ``holon:grantsReplace`` allows it when
     ``target`` is a graph a catalogued holon owns. A holon-level
     ``grantsWrite`` still confers nothing here."""
+    if not plain_iri(target):
+        return AclDecision(False, _NOT_A_GRAPH, person)
     if audit.is_audit_graph(target, holons_graph):
         return AclDecision(False, "the audit graph is written only by the bridge itself", person)
     if holon_catalog.is_catalog_graph(target, holons_graph):
@@ -634,7 +643,10 @@ class GraphAnalysis:
     ``ALL``/``NAMED``): what it reaches cannot be known before it runs, so it
     cannot be authorised. ``default_write`` means an update writes or clears the
     default graph. ``admin_only_ops`` names operations that are admin-only
-    outright (LOAD fetches a remote URL).
+    outright: LOAD and SERVICE make the store call an address, and that address
+    can be the store itself, which then answers as if no check existed.
+    ``describe`` means a DESCRIBE with no FROM, which Jena answers from every
+    graph in the dataset.
     """
 
     refs: frozenset[str] = frozenset()
@@ -642,6 +654,7 @@ class GraphAnalysis:
     dynamic: bool = False
     default_write: bool = False
     admin_only_ops: tuple[str, ...] = ()
+    describe: bool = False
 
     @property
     def all_refs(self) -> frozenset[str]:
@@ -760,16 +773,23 @@ def _collect(node: object, acc: _Collector, seen: set[int]) -> None:
 
 
 def analyse_graph_refs(sparql_text: str) -> GraphAnalysis | None:
-    """Parse ``sparql_text`` (query or update) and report every way it reaches
+    """Read ``sparql_text`` (query or update) and report every way it reaches
     a graph -- see :class:`GraphAnalysis`.
 
-    Works against the SPARQL *algebra* (``translateQuery``/``translateUpdate``),
-    which is what rdflib itself executes, so a reference this misses is one
-    the engine would not have executed either.
+    Two readers look at it, and what either one finds counts.
+    :func:`sparql_text.graph_use` splits the text into tokens as Jena does. rdflib
+    parses it into an algebra. RDF 1.2 syntax, which rdflib cannot read, rests on
+    the first alone.
 
-    Returns ``None`` if the text can't be parsed at all -- callers MUST treat
+    Returns ``None`` if the text can't be read with certainty -- callers MUST treat
     that as "deny", never as "nothing to check". A query this module cannot
-    read is not evidence it's safe.
+    read is not evidence it's safe. :func:`why_unreadable` says what to change.
+
+    CHANGED 2026-12-29: rdflib was the only reader, on the premise that a reference
+    it misses is one the engine would not execute. That holds for rdflib's own
+    engine, not for Jena, which reads some texts differently (see
+    ``sparql_text``). RDF 1.2 text went to a search for keywords that did not know
+    of DROP, CLEAR, COPY, MOVE, ADD or LOAD.
 
     CHANGED 2026-12-02: a reference to an engine-reserved graph name
     (``urn:x-arq:UnionGraph``, ``urn:x-arq:DefaultGraph``; see
@@ -788,13 +808,23 @@ def analyse_graph_refs(sparql_text: str) -> GraphAnalysis | None:
     from rdflib.plugins.sparql.algebra import translateQuery, translateUpdate
     from rdflib.plugins.sparql.parser import parseQuery, parseUpdate
 
+    try:
+        use = graph_use(sparql_text)
+    except Unreadable:
+        return None
+
     def _finish(acc: _Collector) -> GraphAnalysis:
+        refs, replace_refs = acc.refs | use.refs, acc.replace_refs | use.replace_refs
+        ops = {name for name, used in (("LOAD", use.load), ("SERVICE", use.service)) if used}
         return GraphAnalysis(
-            refs=frozenset(acc.refs),
-            replace_refs=frozenset(acc.replace_refs),
-            dynamic=acc.dynamic,
-            default_write=acc.default_write,
-            admin_only_ops=tuple(sorted(acc.admin_ops)),
+            refs=frozenset(refs),
+            replace_refs=frozenset(replace_refs),
+            dynamic=acc.dynamic
+            or use.dynamic
+            or any(is_engine_graph(iri) for iri in refs | replace_refs),
+            default_write=acc.default_write or use.default_write,
+            admin_only_ops=tuple(sorted(acc.admin_ops | ops)),
+            describe=use.describe,
         )
 
     try:
@@ -814,12 +844,18 @@ def analyse_graph_refs(sparql_text: str) -> GraphAnalysis | None:
     except Exception:
         pass
 
-    fallback = _fallback_graph_refs(sparql_text)
-    if fallback is None:
-        return None
-    return GraphAnalysis(
-        refs=frozenset(fallback), dynamic=any(is_engine_graph(iri) for iri in fallback)
-    )
+    # rdflib reads SPARQL 1.1 only. Anything else it cannot read stays refused.
+    return _finish(_Collector()) if use.rdf12 else None
+
+
+def why_unreadable(sparql_text: str) -> str:
+    """What to change in a text :func:`analyse_graph_refs` could not read, as the end
+    of a sentence, or ``""``. Never quotes the text."""
+    try:
+        graph_use(sparql_text)
+    except Unreadable as exc:
+        return f": {exc}"
+    return ""
 
 
 def extract_graph_refs(sparql_text: str) -> set[str] | None:
@@ -833,74 +869,6 @@ def extract_graph_refs(sparql_text: str) -> set[str] | None:
     """
     analysis = analyse_graph_refs(sparql_text)
     return None if analysis is None else set(analysis.all_refs)
-
-
-# --------------------------------------------------------------------------
-# RDF 1.2 preflight fallback -- rdflib 6.0.0's SPARQL grammar predates RDF
-# 1.2 entirely and throws on both current embedded-triple notations:
-#   * triple terms      <<( s p o )>> / the older informal <<s p o>>
-#   * annotation syntax  s p o {| ex:prop val |}
-# Rather than let every query using either construct fall through to a
-# blanket deny, this does a narrow, purely TEXTUAL scan for the same
-# graph-referencing keywords the algebra walk above looks for -- but only
-# once we already know the real parser failed, and only when the failure
-# looks explained by RDF 1.2 syntax specifically. Any other parse failure
-# (a genuine typo, a malformed query, anything else) still falls through
-# to the original fail-closed ``None`` from extract_graph_refs, unchanged.
-#
-# Deliberately conservative in its own right, independent of the above: it
-# only trusts a graph reference written as a full IRIREF (``<...>``). A
-# PrefixedName graph reference (``GRAPH ex:g1``) would need PREFIX
-# declarations resolved to be read correctly, and a wrong resolution here
-# is a silent *under*-report of what a query touches -- worse than denying
-# a query that would otherwise have been fine. So the moment a non-IRIREF
-# token shows up where a graph reference is expected, this bails to
-# ``None`` rather than guess, same as the algebra path does on any other
-# unresolvable construct.
-#
-# This does not make the bridge understand RDF 1.2 -- Fuseki already does,
-# natively, on the storage/query side, which is why writes and hand-run
-# queries against Fuseki directly are unaffected by any of this. This only
-# unblocks the preflight ACL check in front of sparql_select/sparql_update
-# so those bridge-level calls stop being denied outright.
-
-_GRAPH_REF_KEYWORDS = re.compile(
-    r"""
-    \b(?:
-        GRAPH
-      | FROM\s+NAMED
-      | FROM
-      | SERVICE(?:\s+SILENT)?
-      | WITH
-      | USING\s+NAMED
-      | USING
-    )\b
-    \s*
-    (?:
-        <(?P<iri>[^<>\s]+)>          # a full IRIREF -- the only form trusted
-      | (?P<bad>\S+)                 # anything else (PrefixedName, etc.)
-    )
-    """,
-    re.VERBOSE | re.IGNORECASE,
-)
-
-
-def _fallback_graph_refs(sparql_text: str) -> set[str] | None:
-    """Textual best-effort graph-reference scan. Only ever called after the
-    real parser has already failed -- see the module comment above for the
-    full reasoning and the deliberate limits (RDF-1.2-triggered only,
-    IRIREF-only, no PrefixedName resolution)."""
-    if "<<" not in sparql_text and "{|" not in sparql_text:
-        # Not an RDF 1.2 case -- don't second-guess the real parser's
-        # failure by assuming this fallback would have done any better.
-        return None
-
-    refs: set[str] = set()
-    for match in _GRAPH_REF_KEYWORDS.finditer(sparql_text):
-        if match.group("bad") is not None:
-            return None  # can't safely resolve a PrefixedName here -- deny
-        refs.add(match.group("iri"))
-    return refs
 
 
 _PRIVATE_SPACE = re.compile(r":persona:[^:]+:user:([^:]+):")
@@ -995,6 +963,7 @@ async def authorize_query(
     sparql_text: str,
     persona_of_graph: Callable[[str], str | None],
     scope_graphs: Iterable[str] = (),
+    default_graph: str | None = None,
 ) -> AclDecision:
     """Gate an arbitrary SPARQL SELECT/CONSTRUCT/UPDATE by every graph it
     actually touches, not just a declared ``graph`` field.
@@ -1031,13 +1000,24 @@ async def authorize_query(
     :func:`holon_read_gate`). ``scope_graphs`` are graphs the query reads without
     naming them -- a ``holon``-scoped query's dataset -- and go through the same
     gate; they are not checked against personas, which they are not part of.
+
+    CHANGED 2026-12-29: ``default_graph`` is the graph a request asks to have as its
+    default graph. It is read, so it is checked like a graph the query names;
+    until now nothing checked it. ``SERVICE`` is admin-only: its address can be this
+    same store, with any graph as the default. So is a DESCRIBE that could draw on
+    every graph, which is one with no FROM and no graph or holon given.
     """
     if person is None:
         return AclDecision(False, "unresolved identity")
 
     analysis = analyse_graph_refs(sparql_text)
     if analysis is None:
-        return AclDecision(False, "query could not be parsed for graph references; denied, not assumed safe", person)
+        return AclDecision(
+            False,
+            "query could not be parsed for graph references; denied, not assumed safe"
+            + why_unreadable(sparql_text),
+            person,
+        )
 
     caller_slug = person.rsplit(":", 1)[-1]
 
@@ -1049,7 +1029,39 @@ async def authorize_query(
             person,
         )
 
-    for graph_iri in sorted(analysis.all_refs):
+    scope_graphs = tuple(scope_graphs)
+    refs = set(analysis.all_refs)
+    if default_graph:
+        refs.add(default_graph)
+        if (is_engine_graph(default_graph) or not plain_iri(default_graph)) and not await is_admin(
+            query_fn, holons_graph, person=person
+        ):
+            return AclDecision(
+                False, "the graph to read must be one graph, given as an absolute IRI", person
+            )
+
+    if analysis.admin_only_ops and not await is_admin(query_fn, holons_graph, person=person):
+        return AclDecision(
+            False,
+            f"{analysis.admin_only_ops[0]} is admin-only: it makes the store call another address, "
+            "which no graph permission covers",
+            person,
+        )
+
+    if (
+        analysis.describe
+        and not default_graph
+        and not scope_graphs
+        and not await is_admin(query_fn, holons_graph, person=person)
+    ):
+        return AclDecision(
+            False,
+            "DESCRIBE reads every graph in the dataset; name the graphs it may read with FROM or "
+            "FROM NAMED, or ask an admin",
+            person,
+        )
+
+    for graph_iri in sorted(refs):
         if audit.is_audit_graph(graph_iri, holons_graph):
             # Not a persona graph, so it would otherwise fall through as
             # "org ground truth, always readable". Admins only.
@@ -1091,7 +1103,7 @@ async def authorize_query(
         query_fn,
         holons_graph,
         person=person,
-        graphs=[*analysis.all_refs, *scope_graphs],
+        graphs=[*refs, *scope_graphs],
     )
     if denied is not None:
         return denied
@@ -1119,8 +1131,8 @@ async def authorize_update(
       The audit graph's protection is a per-graph check that cannot see through
       such an update, so allowing it for admins would let ``DROP ALL`` erase the
       log. Name each graph;
-    - writing or clearing the default graph, and ``LOAD`` (which makes the
-      store fetch a URL), are admin-only.
+    - writing or clearing the default graph, and ``LOAD`` and ``SERVICE`` (which
+      make the store call an address), are admin-only.
     """
     if person is None:
         return AclDecision(False, "unresolved identity")
@@ -1129,7 +1141,8 @@ async def authorize_update(
     if analysis is None:
         return AclDecision(
             False,
-            "update could not be parsed for graph references; denied, not assumed safe",
+            "update could not be parsed for graph references; denied, not assumed safe"
+            + why_unreadable(sparql_text),
             person,
         )
 
@@ -1143,7 +1156,11 @@ async def authorize_update(
 
     if analysis.default_write or analysis.admin_only_ops:
         if not await is_admin(query_fn, holons_graph, person=person):
-            what = "LOAD" if analysis.admin_only_ops else "writing the default graph"
+            what = (
+                " and ".join(analysis.admin_only_ops)
+                if analysis.admin_only_ops
+                else "writing the default graph"
+            )
             return AclDecision(False, f"{what} is admin-only", person)
 
     for graph_iri in sorted(analysis.replace_refs):

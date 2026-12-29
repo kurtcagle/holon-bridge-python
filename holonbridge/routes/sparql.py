@@ -7,8 +7,8 @@ otherwise inexplicable 400.
 
 CHANGED 2026-08-15: every handler now depends on ``AnimusDep`` and gates on
 every graph the query or update actually references, not on the ``graph``
-field alone -- that field is a routing hint (it becomes
-``default-graph-uri`` for Fuseki), never an access boundary. A request
+field alone -- that field only chooses the default graph (it becomes
+``default-graph-uri`` for Fuseki); it is never an access boundary. A request
 whose ``GRAPH <...>`` clauses live entirely inside the query text was
 already reaching graphs the ``graph`` field said nothing about; the check
 below is against ``extract_graph_refs``, which reads the same thing Fuseki
@@ -36,6 +36,10 @@ an update or query reached "references no graph" -- and was allowed -- through
 DROP/CLEAR/CREATE/COPY/MOVE/ADD/LOAD. A live test wrote to a graph with no
 grant on it through ``INSERT { GRAPH ?g ... } WHERE { VALUES ?g { <g> } }``.
 See ``acl.analyse_graph_refs`` and ``acl.authorize_update`` for the rules.
+
+CHANGED 2026-12-29: the ``graph`` field is authorised as well as routed. It becomes
+the query's default graph, so a query that names no graph reads it, and until now
+nothing checked it.
 """
 
 from __future__ import annotations
@@ -53,7 +57,7 @@ from ..deps import AnimusDep, ClientDep, ConnDep
 from ..fuseki import JSONLD, FusekiError
 from ..jsonld import JsonLdError, render, settings_for, to_http
 from ..structural_freeze import check_structural
-from ..touched import update_predicates, update_subjects
+from ..touched import update_predicates, update_subjects, update_unreadable
 from ..trigger_hook import after_write_update
 from ..sparql_kind import classify
 
@@ -158,7 +162,10 @@ async def _authorize_read(
     client: ClientDep,
     animus: AnimusDep,
     scope_graphs: tuple[str, ...] = (),
+    graph: str | None = None,
 ) -> None:
+    """``graph`` is the request's own default graph, when no holon scopes it."""
+
     async def query_fn(q: str) -> dict:
         return await client.select(conn, q)
 
@@ -169,9 +176,10 @@ async def _authorize_read(
         sparql_text=text,
         persona_of_graph=conn.persona_for_graph,
         **({"scope_graphs": scope_graphs} if scope_graphs else {}),
+        **({"default_graph": graph} if graph else {}),
     )
     analysis = analyse_graph_refs(text)
-    refs = analysis.all_refs if analysis else frozenset()
+    refs = (analysis.all_refs if analysis else frozenset()) | ({graph} if graph else frozenset())
     audit.annotate(graphs=sorted({*refs, *scope_graphs}))
     if not decision.allowed:
         audit.annotate(reason=decision.reason)
@@ -207,7 +215,9 @@ async def select(
 ) -> dict:
     _guard(body.query, expect_update=False)
     scope, scope_graphs = await _holon_scope(body, conn, client)
-    await _authorize_read(body.query, conn, client, animus, scope_graphs)
+    await _authorize_read(
+        body.query, conn, client, animus, scope_graphs, None if scope else body.graph
+    )
     try:
         if scope:
             return await client.select(conn, body.query, **scope)
@@ -231,7 +241,9 @@ async def construct(
     """
     _guard(body.query, expect_update=False)
     scope, scope_graphs = await _holon_scope(body, conn, client)
-    await _authorize_read(body.query, conn, client, animus, scope_graphs)
+    await _authorize_read(
+        body.query, conn, client, animus, scope_graphs, None if scope else body.graph
+    )
     dataset = scope or {"default_graph": body.graph}
     try:
         rendered = await render(
@@ -262,10 +274,11 @@ async def update(
     # Only the subjects the update names outright can be checked; one taken from its
     # WHERE clause, or a whole-graph operation, cannot (see structural_freeze).
     subjects, _complete = update_subjects(body.update)
+    unreadable = update_unreadable(body.update)
     await check_structural(
         client,
         conn,
-        subjects=subjects,
+        subjects=None if unreadable else subjects,
         predicates=update_predicates(body.update),
         raw_text=body.update,
     )

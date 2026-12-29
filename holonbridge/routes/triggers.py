@@ -94,6 +94,7 @@ from ..triggers import (
     CandidateError,
     TRIGGER_KINDS,
     TRIGGER_STATUSES,
+    CandidateUnreadable,
     FluentStateInEvidence,
     approve_candidate,
     evaluate_triggers,
@@ -998,6 +999,10 @@ async def approve_candidate_proposal(
                 "total": len(exc.triples),
                 "triples": [evidence.describe(t) for t in exc.triples[: evidence.MAX_LISTED]],
             },
+        ) from exc
+    except CandidateUnreadable as exc:
+        raise HTTPException(
+            422, detail={"error": "evidence_unreadable", "message": str(exc)}
         ) from exc
     except CandidateError as exc:
         raise HTTPException(

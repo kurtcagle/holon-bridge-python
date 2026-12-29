@@ -33,7 +33,7 @@ be named in ``DELETE DATA``, so a change that touches an existing one cannot be 
 
 **No egress.** Oxigraph runs ``SERVICE`` and ``LOAD`` itself, from inside the bridge process,
 where the cloud metadata service and Fuseki's admin API are in reach. :func:`refuse_egress`
-turns both away before the text gets to Oxigraph.
+turns both away before the text gets to Oxigraph. When it cannot tell, it refuses.
 
 **Threads.** pyoxigraph calls block, so they run in a small pool of their own: a slow query can
 use up this pool but not the one the rest of the bridge uses. A query cannot be cancelled once
@@ -69,8 +69,6 @@ from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, TypeVar
-
-from .sparql_kind import _STRING_DELIMITERS, _end_of_string, _is_iri_start
 
 if TYPE_CHECKING:  # pragma: no cover
     import pyoxigraph as ox
@@ -152,56 +150,83 @@ class Owner:
 
 # --- refusing network access -----------------------------------------------------------------
 
-_NAMES = re.compile(r"[?$]\w+|[\w-]*:(?:[\w%-]|\\.|:)*")
-_EGRESS = re.compile(r"SERVICE|LOAD", re.IGNORECASE)
+# Tokens that can hold any text. The order is the grammar's: a long string before a short one.
+_TOKEN = re.compile(
+    r"""(?P<comment>\#[^\r\n]*)
+      | (?P<string>\"{3}[^"\\]*(?:(?:\\.|"(?!""))[^"\\]*)*\"{3}
+                 | '{3}[^'\\]*(?:(?:\\.|'(?!''))[^'\\]*)*'{3}
+                 | "[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"
+                 | '[^'\\\r\n]*(?:\\.[^'\\\r\n]*)*')
+      | (?P<escape>\\.)                          # in a local name: ex:it\\'s
+      | (?P<triple><<\()
+      | (?P<iri><[^\x00-\x20<>"{}|^`]*>)
+      | (?P<open>[(\[{])
+      | (?P<close>[)\]}])""",
+    re.VERBOSE | re.DOTALL,
+)
 # What stands in for a token in an outline. Outside strings and IRIs, none is legal SPARQL.
 _IRI, _STRING, _NAME, _BLOCK = "\x01", "\x02", "\x03", "\x04"
+_BLANK: Final = {"comment": " ", "string": _STRING, "escape": _NAME, "iri": _IRI}
+_NAMES = re.compile(rf"[?$]\w+|[\w-]*:[\w%:{_NAME}-]*")
+#: ``<`` in brackets may be less-than. What follows is then an expression, and it matters where
+#: that ends if it could close the brackets, open a string or start a comment. Never true of
+#: ``<scheme://``, which no expression can start with.
+_MAYBE_LESS_THAN = re.compile(r"<(?![A-Za-z][A-Za-z0-9+.-]*://)[^)'#]*[)'#]")
+#: Where a word cannot be a keyword. Not the part of a name before its colon: Oxigraph reads
+#: ``SERVICE:a`` and ``SERVICEex:a`` as the keyword and an address.
+_NOT_KEYWORD = re.compile(rf"[?$]\w+|:[\w%:{_NAME}-]*")
 
 
-def _outline(sparql: str) -> str:
-    """The text with IRIs, strings, names and variables blanked out, and comments removed.
+def _outline(sparql: str) -> tuple[str, bool]:
+    """The text with IRIs, strings, comments and escapes blanked out, and whether that is certain.
 
-    What is left is keywords, numbers and punctuation, each where it was in the original."""
+    What is left is keywords, names, numbers and punctuation, each where it was in the original.
+    It is not certain when ``<...>`` could be an IRI or a less-than sign (``1<2)...>``): telling
+    which would take a full parser, and Oxigraph's is not exposed."""
     kept: list[str] = []
-    i = 0
-    while i < len(sparql):
-        ch = sparql[i]
-        if ch == "#":
-            end = sparql.find("\n", i)
-            end = len(sparql) if end == -1 else end
-            kept.append(" " * (end - i))
-            i = end
-            continue
-        if ch == "<" and _is_iri_start(sparql, i):
-            end = sparql.index(">", i) + 1
-            kept.append(_IRI * (end - i))
-            i = end
-            continue
-        quote = next((d for d in _STRING_DELIMITERS if sparql.startswith(d, i)), None)
-        if quote:
-            end = _end_of_string(sparql, i + len(quote), quote)
-            kept.append(_STRING * (end - i))
-            i = end
-            continue
-        kept.append(ch)
-        i += 1
-    return _NAMES.sub(lambda m: _NAME * len(m[0]), "".join(kept))
+    brackets: list[str] = []
+    certain = True
+    at = 0
+    for token in _TOKEN.finditer(sparql):
+        kind, text = token.lastgroup, token[0]
+        kept.append(sparql[at : token.start()])
+        at = token.end()
+        kept.append(_BLANK[kind] * len(text) if kind in _BLANK else text)
+        if kind in ("open", "triple"):
+            brackets.append(text)
+        elif kind == "close" and brackets:
+            brackets.pop()
+        elif kind == "iri" and brackets[-1:] == ["("] and _MAYBE_LESS_THAN.match(text):
+            certain = False
+    kept.append(sparql[at:])
+    return "".join(kept), certain
 
 
-def refuse_egress(sparql: str) -> str:
-    """Refuse SPARQL that would make Oxigraph fetch something (``SERVICE``, ``LOAD``).
+def refuse_egress(sparql: str, *, update: bool = True) -> str:
+    """Refuse SPARQL that would make Oxigraph fetch something (``SERVICE``, and ``LOAD`` in an
+    update). Returns the outline, for :func:`data_quads`.
 
-    Looks at the outline only, so ``?service``, ``ex:LOAD`` and ``"load"`` pass, and either word
-    can only be the operation, whatever it is glued to (``}SERVICE<...>``, ``1SERVICE``). Errs
-    towards refusing. Returns the outline, for :func:`data_quads`."""
-    outline = _outline(sparql)
-    found = _EGRESS.search(outline)
+    Oxigraph has no switch for this, and it does not need a space after a keyword, so the words
+    are looked for wherever one could begin, whatever they are glued to. In strings, IRIs,
+    comments, variables and the local part of names they are harmless. A *prefix* that contains
+    one is refused, because it cannot be told from the keyword. When the outline is not certain,
+    the word is refused anywhere in the text."""
+    words = re.compile(r"SERVICE|LOAD" if update else r"SERVICE", re.IGNORECASE)
+    outline, certain = _outline(sparql)
+    found = words.search(_NOT_KEYWORD.sub(" ", outline) if certain else sparql)
     if found:
+        word = found[0].upper()
         raise WorkingStoreError(
             400,
             "no_network_access",
-            f"{found.group(0).upper()} is not allowed in a working store: it would make the "
-            "bridge fetch an address. Copy the graph in instead",
+            f"{word} is not allowed in a working store: it would make the bridge fetch an "
+            "address. Copy the graph in instead. "
+            + (
+                f"If {found[0]!r} is part of a prefix here, rename the prefix"
+                if certain
+                else f"If {found[0]!r} is only text here, put a space after each less-than sign, "
+                "or move IRIs that hold a bracket, quote or # out of the brackets"
+            ),
         )
     return outline
 
@@ -228,8 +253,7 @@ def data_quads(sparql: str, outline: str) -> tuple[bool, ox.Store] | None:
 
     Oxigraph reads the quads itself, by running the text on an empty store, so they are in the
     form it stores and two spellings of one number count once."""
-    if "\r" in sparql.replace("\r\n", ""):
-        return None  # an unusual line ending: count instead
+    outline = _NAMES.sub(lambda m: _NAME * len(m[0]), outline)
     for _ in range(_NESTING):
         outline, more = re.subn(r"\{[^{}]*\}", lambda m: _BLOCK * len(m[0]), outline)
         if not more:
@@ -818,7 +842,7 @@ class WorkingStore:
         """Run a read query. With no ``GRAPH`` clause it reads every visible graph merged, so a
         query can join copies from different datasets. The dataset is always given explicitly,
         which overrides ``FROM`` in the text."""
-        refuse_egress(sparql)
+        refuse_egress(sparql, update=False)
         ox = _ox()
         with self.lock:
             graphs = self._visible(hidden)

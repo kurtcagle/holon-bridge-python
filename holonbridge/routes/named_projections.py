@@ -66,6 +66,7 @@ from ..params import ParameterError
 from ..sparql_kind import classify, form
 from ..toolset import bind_persona_param, resolve_reachable
 from ..turtle import literal
+from .graphs import authorize_graph_read
 
 router = APIRouter(tags=["named-projections"])
 KIND = "named-projections"
@@ -261,6 +262,9 @@ async def run_named_projection(
     if body.dry_run:
         return {**envelope, "executed": False, "prompt": projection.prompt_text}
 
+    if body.graph and body.graph != wrapped.target_graph:
+        # The definition was checked when it was registered; this graph is the caller's choice.
+        await authorize_graph_read(body.graph, conn, client, animus)
     graph = body.graph or wrapped.target_graph
 
     try:

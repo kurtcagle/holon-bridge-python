@@ -12,7 +12,8 @@ What is checked, for a write that would change triples about ``subjects``:
   uses ``hb:lifecycleStatus`` as a predicate                      -> ``lifecycle_governed``
 * a ``replace`` write whose target graph holds any such subject   -> ``holon_inactive``
   (a replace would rewrite it, whatever the payload says)
-* a payload whose subjects cannot be read (RDF 1.2 passthrough)
+* a payload or update whose subjects cannot be read (RDF 1.2
+  passthrough, or text that rdflib and Jena read differently)
   while any holon is Inactive or Tombstoned                       -> ``holon_inactive``
 
 The last rule fails closed only when it matters: in a dataset with no inactive
@@ -88,8 +89,9 @@ class StructuralBlock:
             )
         if self.kind == "unreadable":
             return (
-                "the payload's subjects cannot be read here (RDF 1.2), and a holon in this dataset "
-                "is Inactive or Tombstoned. Send it as Turtle 1.1, or make the holon Active first"
+                "the subjects of this write cannot be read here (RDF 1.2, or an unusual line ending "
+                "or IRI), and a holon in this dataset is Inactive or Tombstoned. Send it as plain "
+                "RDF 1.1, or make the holon Active first"
             )
         return (
             f"this write changes {who}, which is {self.state}: an inactive holon can be read but "

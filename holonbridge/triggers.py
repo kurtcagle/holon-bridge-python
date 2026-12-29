@@ -901,6 +901,10 @@ class FluentStateInEvidence(CandidateError):
         self.triples = triples
 
 
+class CandidateUnreadable(CandidateError):
+    """The candidate's Turtle cannot be read, so it cannot be checked for fluent state."""
+
+
 #: Longest reason a reviewer may record with a decision.
 MAX_DECISION_REASON_CHARS = 1000
 
@@ -995,7 +999,8 @@ async def approve_candidate(
 
     CHANGED 2026-12-03: refuses (:class:`FluentStateInEvidence`, nothing merged, candidate
     stays Pending) a candidate that carries fluent state -- evidence is not a command; see
-    :mod:`holonbridge.evidence`.
+    :mod:`holonbridge.evidence`. One that cannot be read is refused the same way
+    (:class:`CandidateUnreadable`).
 
     CHANGED: now routes through ``ingest.write_turtle_to_graph`` -- the
     same ACL-checked, SHACL-gated, write-locked path ``push_turtle``,
@@ -1045,7 +1050,12 @@ async def approve_candidate(
     # Evidence is not a command: a current value, a pointer to the current assertion or a
     # ledger entry is written only by the fluent path. Refused whole, before any write, so
     # what the reviewer approves is what lands and the candidate stays Pending.
-    state = evidence.fluent_state_triples(candidate.turtle)
+    try:
+        state = evidence.fluent_state_triples(candidate.turtle)
+    except evidence.UnreadableEvidence as exc:
+        raise CandidateUnreadable(
+            f"the candidate cannot be read, so it cannot be checked for fluent state: {exc}"
+        ) from exc
     if state:
         raise FluentStateInEvidence(state)
 
