@@ -343,6 +343,15 @@ def test_a_named_graph_must_be_one_the_holon_owns(client, store):
     assert len(store.graph("urn:ex:somewhere-else")) == 0
 
 
+def test_create_holon_passes_on_what_the_reader_warned_about(client, store):
+    older = DATABOOK_WITH_GRAPH.replace("```turtle\n", "```turtle\n<!-- databook:id: data -->\n")
+    response = push(client, databook=older, block_id="data")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sourceBlock"] == "data" and body["warnings"][0].startswith("W_OLDER_FORM")
+    assert "warnings" not in push(client, databook=DATABOOK_WITH_GRAPH).json()
+
+
 def test_the_databooks_graph_must_also_be_owned_when_a_holon_is_named(client):
     create(client)
     response = push(client, databook=DATABOOK_WITH_GRAPH, holon="todo")

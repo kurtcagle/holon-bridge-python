@@ -27,8 +27,9 @@ async def databook_to_rdf(
     blank lines between segments and header-comment order are normalised;
     every block's source and every prose passage come back unchanged.
 
-    ``parse_payloads=True`` also parses each Turtle block into a named graph
-    (the result is TriG, for inspection; do not push that).
+    ``parse_payloads=True`` also parses each RDF block into a named graph
+    (the result is TriG, for inspection; do not push that). A block marked
+    ``mode=printed``, ``hidden`` or ``reference`` is left as text.
     """
     return await _call(
         "POST",

@@ -793,6 +793,43 @@ def test_ingest_from_a_source_url_that_is_a_databook(client, stub, monkeypatch):
     assert payload_pushes(stub)[-1][0] == "urn:ds:sensor-grid"
 
 
+OLDER_DATABOOK = """\
+<script language="application/yaml">
+---
+id: urn:x:older
+graph:
+  named_graph: urn:ds:older
+---
+</script>
+
+```turtle
+<!-- databook:id: data -->
+<urn:a> <urn:b> <urn:c> .
+```
+"""
+
+
+def test_ingest_reads_an_older_databook_from_a_url_and_says_so(client, stub, monkeypatch):
+    async def fake_fetch(url, *, timeout=30.0):
+        return OLDER_DATABOOK, "text/plain"
+
+    monkeypatch.setattr(pipeline_routes, "fetch_source", fake_fetch)
+    body = client.post(
+        "/ingest", json={"source_url": "https://example.org/older.databook.md"}, headers=auth()
+    ).json()
+    assert body["status"] == "Completed"
+    assert payload_pushes(stub)[-1] == ("urn:ds:older", "<urn:a> <urn:b> <urn:c> .")
+    assert body["warnings"][0].startswith("W_OLDER_FORM")
+
+
+def test_ingest_never_lands_a_printed_block(client, stub):
+    text = DATABOOK_TEXT.replace("```turtle", "<!-- mode=printed -->\n```turtle")
+    response = client.post("/ingest", json={"databook": text}, headers=auth())
+    assert response.status_code == 400
+    assert "marked printed" in response.json()["detail"]["message"]
+    assert payload_pushes(stub) == []
+
+
 def test_ingest_source_url_fetch_failure_is_recorded(client, monkeypatch):
     async def fake_fetch(url, *, timeout=30.0):
         raise SourceFetchError(url, "HTTP 404")

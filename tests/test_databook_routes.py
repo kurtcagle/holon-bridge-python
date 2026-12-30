@@ -128,13 +128,14 @@ def test_to_rdf_then_from_rdf_is_the_canonical_document(client):
 
 
 def test_payload_graphs_come_back_as_trig_and_still_round_trip(client):
+    book = BOOK.replace("mode=printed", "mode=merged")  # a printed block is not data
     body = client.post(
-        "/databook/to-rdf", json={"databook": BOOK, "parse_payloads": True}
+        "/databook/to-rdf", json={"databook": book, "parse_payloads": True}
     ).json()
     assert body["format"] == "trig"
     assert body["payload_graphs"] == [f"{DOC}#data/graph"]
     back = client.post("/databook/from-rdf", json={"rdf": body["rdf"], "format": "trig"})
-    assert back.json()["databook"] == BOOK
+    assert back.json()["databook"] == book
 
 
 def test_to_rdf_refuses_an_unterminated_fence(client):

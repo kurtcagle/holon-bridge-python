@@ -241,7 +241,8 @@ class CreateHolonRequest(BaseModel):
         default=None,
         description=(
             "Select a specific databook:id block to ingest. Defaults to the "
-            "DataBook's first turtle/turtle12/json-ld block."
+            "DataBook's first turtle/turtle12/json-ld block. A block marked "
+            "mode=printed, hidden or reference is never ingested."
         ),
     )
     graph_iri: str | None = Field(
@@ -381,7 +382,12 @@ async def create_holon(
         guard_shrink=True,
         force_shrink=body.force_shrink,
     )
-    return {**result, "sourceBlock": block.id or "(unlabelled)", "sourceLang": block.lang}
+    return {
+        **result,
+        "sourceBlock": block.id or "(unlabelled)",
+        "sourceLang": block.lang,
+        **({"warnings": book.warnings} if book.warnings else {}),
+    }
 
 
 # --- validation ---------------------------------------------------------------
