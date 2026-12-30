@@ -28,7 +28,7 @@ dependencies = [
     "pyoxigraph>=0.5.14,<0.6",
     # Reads and writes DataBooks (databook.py, databook_rdf.py). Pinned to a commit until version 2
     # is on PyPI; move the pin on purpose, because it decides which documents load.
-    "databook @ git+https://github.com/kurtcagle/databook@5e727665c2d79258b858728850ad9dccdf3cb028#subdirectory=python",
+    "databook @ git+https://github.com/kurtcagle/databook@f1c2f9823a4ffcb8b68a9678fd8947ad09ca2a50#subdirectory=python",
 ]
 
 [project.optional-dependencies]
