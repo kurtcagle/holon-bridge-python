@@ -666,7 +666,8 @@ async def _apply_supersede(
         for _ in range(8):
             live = await client.select(
                 conn,
-                f"""SELECT ?o WHERE {{
+                f"""PREFIX hb: <https://w3id.org/holonbridge/>
+SELECT ?o WHERE {{
   GRAPH <{target}> {{ {s_ref} {p_ref} ?o }}
   FILTER NOT EXISTS {{ <<( {s_ref} {p_ref} ?o )>> hb:supersededBy ?next }}
 }}""",
@@ -723,7 +724,8 @@ WHERE {{
 
             confirmed = await client.select(
                 conn,
-                f"""SELECT ?o WHERE {{
+                f"""PREFIX hb: <https://w3id.org/holonbridge/>
+SELECT ?o WHERE {{
   GRAPH <{target}> {{ {s_ref} {p_ref} ?o }}
   FILTER NOT EXISTS {{ <<( {s_ref} {p_ref} ?o )>> hb:supersededBy ?next }}
 }}""",
