@@ -68,6 +68,7 @@ The check runs after the ACL decision and before the lock.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -157,6 +158,7 @@ async def write_turtle_to_graph(
     animus: Animus,
     guard_shrink: bool = False,
     force_shrink: bool = False,
+    rule_shapes: Sequence[str] = (),
 ) -> dict[str, Any]:
     """ACL-check, optionally SHACL-validate, then write ``turtle`` into
     ``graph_iri``. Raises :class:`~fastapi.HTTPException` on any refusal —
@@ -172,6 +174,11 @@ async def write_turtle_to_graph(
     create_message always passes ``"merge"`` (events are append-only; see
     ``routes/events.py``), create_holon and push_turtle both expose the
     caller's choice.
+
+    ``rule_shapes`` are the shapes a named rule asks its own output to meet
+    (``hb:validateWith``), for a candidate that rule proposed. They apply
+    whatever ``shacl_required`` says, together with the default shapes if it is
+    on. Like the default, they give way to a ``shapes_graph`` the caller named.
 
     The SHACL-validate-then-write sequence below runs under a per-
     (bank, dataset) lock (see ``write_lock``) so two concurrent calls
@@ -221,6 +228,18 @@ async def write_turtle_to_graph(
             resolved_shapes_graph = await default_shapes_for(client, conn, graph_iri)
         except FusekiError as exc:
             raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+    if shapes_graph is None and rule_shapes:
+        try:
+            # Merging skips an empty graph, so a misspelt one has to be caught here.
+            await shacl_mod.require_shapes(client, conn, rule_shapes)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except FusekiError as exc:
+            raise HTTPException(exc.status or 502, detail=exc.as_dict()) from exc
+        defaults = resolved_shapes_graph or ()
+        resolved_shapes_graph = hc.merge_unique(
+            rule_shapes, [defaults] if isinstance(defaults, str) else defaults
+        )
 
     async with write_lock.for_conn(conn):
         report_payload = None
@@ -252,7 +271,7 @@ async def write_turtle_to_graph(
                 # shapes graph of their own: an explicit shapes_graph means
                 # "validate against exactly this".
                 context_report = None
-                if shapes_graph is None:
+                if shapes_graph is None and shacl_required:
                     context_report = await shacl_mod.validate_context_pack(
                         client,
                         conn,

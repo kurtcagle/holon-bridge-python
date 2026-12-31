@@ -118,7 +118,7 @@ from .named_rules import (
     load_named_rules,
 )
 from .params import ParameterError
-from .rdfutil import collect, local_name, pick, truthy
+from .rdfutil import collect, local_name, pick, pick_all, truthy
 from .scheduler.vocab import TRIGGER_STATE, TRIGGER_TEMPORAL
 from .trigger_authz import TriggerDenied, authorize_definition
 from .turtle import escape_literal
@@ -623,6 +623,7 @@ async def _write_candidate(
     firing_iri: str,
     proposed_turtle: str,
     target_graph: str,
+    validate_with: Sequence[str] = (),
 ) -> str:
     """Stage a rule's already-computed CONSTRUCT output as a review candidate.
 
@@ -642,7 +643,13 @@ async def _write_candidate(
     Mirrors the Pass-2 confidence-gate shape (``holon:CandidateStatus``) —
     a candidate here is the same kind of thing, just proposed by a trigger
     instead of an LLM generation pass.
+
+    ``validate_with`` is the rule's ``hb:validateWith``, kept with the candidate
+    so that approving it checks what running the rule would have checked.
     """
+    shapes = "".join(
+        f'\n      hev:proposedValidateWith "{escape_literal(g)}" ;' for g in validate_with
+    )
     candidates_graph = conn.graph("candidates")
     candidate_id = uuid.uuid4().hex
     candidate_iri = f"{conn.scoped('candidates', candidate_id)}"
@@ -660,7 +667,7 @@ INSERT DATA {{
       hev:proposedFromFiring <{firing_iri}> ;
       hev:proposedTargetGraph "{escape_literal(target_graph)}" ;
       hev:proposedTurtle "{escape_literal(proposed_turtle)}" ;
-      hev:proposedRule "{escape_literal(trigger.on_fire_rule_id)}" ;
+      hev:proposedRule "{escape_literal(trigger.on_fire_rule_id)}" ;{shapes}
       hev:candidateStatusValue "Pending" ;
       hev:proposedAt "{now}"^^xsd:dateTime .
   }}
@@ -813,6 +820,8 @@ class Candidate:
     decision_reason: str = ""
     decided_by_real: str = ""
     decision_id: str = ""
+    #: The shapes the proposing rule names with ``hb:validateWith``.
+    validate_with: tuple[str, ...] = ()
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -833,6 +842,7 @@ class Candidate:
             "decidedAt": self.decided_at,
             "decisionReason": self.decision_reason,
             "decidedByReal": self.decided_by_real,
+            "validateWith": list(self.validate_with),
         }
 
     def detail(self) -> dict[str, Any]:
@@ -870,6 +880,7 @@ async def list_candidates(
             decision_reason=pick(props, ("decisionReason",)) or "",
             decided_by_real=pick(props, ("decidedByReal",)) or "",
             decision_id=pick(props, ("decisionId",)) or "",
+            validate_with=tuple(sorted(pick_all(props, ("proposedValidateWith",)))),
         )
         if status is None or cand.status == status:
             out.append(cand)
@@ -1039,6 +1050,10 @@ async def approve_candidate(
     422 and the candidate stays ``Pending``. Direct callers that pass neither
     keyword keep the old behaviour (no validation, full-graph mode).
 
+    A candidate from a rule with ``hb:validateWith`` is checked against those
+    shapes too, whatever ``shacl_required`` says. A ``shapes_graph`` given here,
+    ``""`` included, is the reviewer's own choice and replaces them.
+
     Returns whatever ``write_turtle_to_graph`` returns (the validation
     report, when one ran) rather than ``None``, so a caller can see what
     actually happened, not just that nothing raised.
@@ -1071,6 +1086,7 @@ async def approve_candidate(
             shacl_required=shacl_required,
             shacl_delta=shacl_delta,
             animus=animus,
+            rule_shapes=candidate.validate_with,
         )
     else:
         result = {
@@ -1590,6 +1606,7 @@ async def _evaluate(
                         firing_iri=firing_iri,
                         proposed_turtle=turtle,
                         target_graph=rule.target_graph,
+                        validate_with=rule.validate_with,
                     )
                     await _record_firing(
                         client,

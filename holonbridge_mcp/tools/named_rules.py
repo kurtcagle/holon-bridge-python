@@ -11,6 +11,7 @@ async def list_named_rules(rule_status: str | None = None, holon: str | None = N
 
     Filter by ``Active``, ``Suspended``, or ``Deprecated``. Rules run in
     declared ``order``; a rule with no order runs after those that have one.
+    ``validateWith`` lists the shapes graphs a rule's result must meet.
 
     ``holon`` (IRI or slug of a catalogued holon) lists that holon's rules: those
     in the reactor graphs it owns, then those it references, then the dataset's.
@@ -49,6 +50,10 @@ async def run_named_rule(
     is newly derived and removing what the rule no longer derives. Sync is the
     mode that makes a rule safely re-runnable. Supply ``$this`` in ``params``
     to bind a focus node. Suspended and deprecated rules are refused.
+
+    A rule with ``validateWith`` is checked against those SHACL shapes before it
+    writes. A violation is a 422, nothing is written, and the answer says what
+    broke. Warnings don't stop it and come back under ``validation``.
 
     ``target_graph`` overrides the rule's own registered target for this run
     only. Point a rule at a scratch graph to materialise its output somewhere

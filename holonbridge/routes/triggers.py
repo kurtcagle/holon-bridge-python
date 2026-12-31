@@ -943,9 +943,9 @@ class DecisionBody(BaseModel):
         default=None,
         description=(
             "approve only: the shapes graph to validate the merge against. Omit to use the "
-            "dataset's own shapes graph when the deployment sets SHACL_REQUIRED (otherwise no "
-            "validation); an empty string skips validation for this approval; any other "
-            "value is used as given."
+            "dataset's own shapes graph when the deployment sets SHACL_REQUIRED, and the shapes "
+            "the proposing rule names with hb:validateWith (with neither, no validation); an "
+            "empty string skips validation for this approval; any other value is used as given."
         ),
     )
 

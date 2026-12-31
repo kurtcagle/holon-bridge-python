@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.65
+version: 1.0.66
 created: 2026-09-27
 updated: 2026-12-31
 author:
@@ -45,6 +45,18 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-31 (named rules can be checked before they write)
+
+- **A named rule can name the shapes its result must meet**, with the new optional property `hb:validateWith`. The
+  bridge checks the result first. On a violation nothing is written, and the run answers 422 with what broke. A
+  misspelt or empty shapes graph refuses the run too. A rule without the property behaves as before. This closes
+  [issue 89](https://github.com/kurtcagle/holon-bridge-python/issues/89). [PR 143](https://github.com/kurtcagle/holon-bridge-python/pull/143).
+- **What is checked follows the write mode**: the rule's output alone for `Replace` and `Sync`, and the output together
+  with the target for `Append` and `Supersede`, where only new violations count. It holds for single runs, run-all,
+  pipelines, scheduled tasks and triggers. Approving a rule's proposal checks it with the same shapes.
+- **Fixed: `Supersede` rules failed on every run.** Two of the queries behind it used the `hb:` prefix without declaring
+  it, which Jena refuses.
 
 ### 2026-12-31 (DataBook library 2.0.1)
 
@@ -1343,6 +1355,24 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-31-d a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "Supersede rules no longer fail on every run" ;
+    dcterms:description "The two SELECTs in _apply_supersede that look for the live value used hb:supersededBy with no PREFIX, so Jena answered 400 and the run stopped at its first subject and predicate, with nothing written. Both declare it now." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/143> .
+
+hb:release-2026-12-31-c a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "What a rule's check looks at follows its write mode" ;
+    dcterms:description "Replace and Sync: the CONSTRUCT result, in full. Append and Supersede: the target with the result added, refusing only on violations the target does not already have; under Supersede the replaced values are left out. The check and the write share one hold of the dataset write lock. A trigger's proposal keeps the rule's shapes (hev:proposedValidateWith), and approval applies them unless the reviewer names a shapes graph." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/143> .
+
+hb:release-2026-12-31-b a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "Named rules can be checked before they write" ;
+    dcterms:description "hb:validateWith on a hb:NamedRule names one or more shapes graphs. A violation refuses the run with a 422 and writes nothing; an empty or unusable shapes graph refuses it with a 400. Results are left out for a caller who cannot read the graphs they quote. Rules without the property are unchanged." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/143> .
 
 hb:release-2026-12-31-a a hb:ReleaseNote ;
     dcterms:date "2026-12-31"^^xsd:date ;

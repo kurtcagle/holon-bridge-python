@@ -63,9 +63,11 @@ async def approve_candidate(
     characters).
 
     The merge is SHACL-validated when the deployment sets SHACL_REQUIRED (against
-    the dataset's own shapes graph) or when ``shapes_graph`` names one; a
-    violation is a 422 and the candidate stays Pending. ``shapes_graph=""``
-    skips validation for this approval."""
+    the dataset's own shapes graph), when the rule that proposed it names shapes
+    with ``hb:validateWith`` (``validateWith`` in ``get_candidate``), or when
+    ``shapes_graph`` names one, which is then the only one used; a violation is a
+    422 and the candidate stays Pending. ``shapes_graph=""`` skips validation for
+    this approval."""
     body: dict = {}
     if reason:
         body["reason"] = reason

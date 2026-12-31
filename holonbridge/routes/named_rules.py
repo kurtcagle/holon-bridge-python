@@ -25,6 +25,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
+from .. import audit
 from ..acl import check_replace, check_write
 from ..deps import AnimusDep, ClientDep, ConnDep, PersonasDep, RegistryDep, SettingsDep
 from ..fuseki import FusekiError, FusekiTimeout
@@ -36,12 +37,14 @@ from ..named_rules import (
     WRITE_MODES,
     RuleError,
     RuleSuspended,
+    RuleViolation,
     execute_named_rule,
     load_holon_named_rules,
     load_named_rules,
 )
 from ..params import ParameterError
 from ..toolset import bind_persona_param, resolve_reachable
+from ..trigger_authz import TriggerDenied, authorize_reads
 from .graphs import authorize_graph_read
 from .holon_scope import holon_view, scope_dataset
 
@@ -271,12 +274,13 @@ async def run_named_rule(
             "targetGraph": body.target_graph or rule.target_graph,
             "writeMode": (body.write_mode or rule.write_mode).capitalize(),
             "executed": False,
+            "validateWith": list(rule.validate_with),
             "sparql": sparql,
             **({"holon": view.holon.holon} if view is not None else {}),
         }
 
     done = await _run(
-        conn, client, rule, params, body.write_mode, body.timeout, body.target_graph, scope
+        conn, client, animus, rule, params, body.write_mode, body.timeout, body.target_graph, scope
     )
     return {**done, "holon": view.holon.holon} if view is not None else done
 
@@ -324,7 +328,7 @@ async def run_all_named_rules(
                 else None
             )
             runs.append(
-                await _run(conn, client, rule, rule_params, None, body.timeout, None, scope)
+                await _run(conn, client, animus, rule, rule_params, None, body.timeout, None, scope)
             )
         except HTTPException as exc:
             errors.append({"ruleId": rule.id, "detail": exc.detail})
@@ -378,7 +382,33 @@ async def reload_named_rules(
     }
 
 
-async def _run(conn, client, rule, params, write_mode, timeout, target_graph=None, scope=None) -> dict:  # noqa: ANN001
+async def _report_for(conn, client, animus, rule, target: str, report) -> dict:  # noqa: ANN001
+    """What a check found, as far as this caller may know it. Always the counts. The results
+    quote the shapes and the data, so they need read access to the graphs those are in."""
+    out = {
+        "validateWith": list(rule.validate_with),
+        "conforms": report.conforms,
+        "violations": len(report.blocking),
+        "warnings": len(report.advisory),
+    }
+    if not report.results:
+        return out
+
+    async def query_fn(q: str) -> dict:
+        return await client.select(conn, q)
+
+    try:
+        for graph in (target, *rule.validate_with):
+            await authorize_reads(
+                query_fn, conn, animus.person, label="graph", ident=graph,
+                sparql=f"SELECT * WHERE {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}",
+            )
+    except (TriggerDenied, FusekiError):
+        return {**out, "resultsWithheld": "you can't read every graph the results quote"}
+    return {**out, "mode": report.mode, "results": report.results, "report": report.turtle}
+
+
+async def _run(conn, client, animus, rule, params, write_mode, timeout, target_graph=None, scope=None) -> dict:  # noqa: ANN001
     try:
         run = await execute_named_rule(
             conn,
@@ -400,6 +430,18 @@ async def _run(conn, client, rule, params, write_mode, timeout, target_graph=Non
             status.HTTP_400_BAD_REQUEST,
             detail={"error": "parameter_error", "id": rule.id, "message": str(exc)},
         ) from exc
+    except RuleViolation as exc:
+        audit.annotate(graphs=[exc.target_graph], reason="shacl_violation")
+        raise HTTPException(
+            422,  # a literal: Starlette renamed the constant between versions
+            detail={
+                "error": "shacl_violation",
+                "id": rule.id,
+                "message": str(exc),
+                "targetGraph": exc.target_graph,
+                **await _report_for(conn, client, animus, rule, exc.target_graph, exc.report),
+            },
+        ) from exc
     except RuleError as exc:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -416,7 +458,12 @@ async def _run(conn, client, rule, params, write_mode, timeout, target_graph=Non
     await after_write(
         client, conn, graphs=[run.target_graph], source=f"named rule {rule.id!r}"
     )
-    return {**run.as_dict(), "executed": True}
+    done = {**run.as_dict(), "executed": True}
+    if run.report is not None:
+        done["validation"] = await _report_for(
+            conn, client, animus, rule, run.target_graph, run.report
+        )
+    return done
 
 
 # --- graph operations ---------------------------------------------------------
