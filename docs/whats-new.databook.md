@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.64
+version: 1.0.65
 created: 2026-09-27
-updated: 2026-12-30
+updated: 2026-12-31
 author:
   - name: Kurt Cagle
     iri: https://holongraph.com/people/kurt-cagle
@@ -45,6 +45,13 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-31 (DataBook library 2.0.1)
+
+- **The server now gets version 2.0.1 of the `databook` library.** The bridge reads and writes DataBooks exactly as it
+  did with 2.0.0. What changed in 2.0.1 is in the command-line tools and the `view` page, which the bridge does not
+  use. `/databook/to-rdf` keeps its graph names. No data needs changing.
+  [PR 142](https://github.com/kurtcagle/holon-bridge-python/pull/142).
 
 ### 2026-12-30 (the DataBook reader comes from PyPI)
 
@@ -1336,6 +1343,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-31-a a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "DataBook library 2.0.1" ;
+    dcterms:description "constraints.txt has databook==2.0.1 in place of 2.0.0; pyproject.toml still takes any version 2. Of the library modules the bridge imports, only rdf.py differs: to_rdf takes an optional graph_for, which the bridge does not pass, so reading, writing and the graph names of /databook/to-rdf do not change." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/142> .
 
 hb:release-2026-12-30-a a hb:ReleaseNote ;
     dcterms:date "2026-12-30"^^xsd:date ;
