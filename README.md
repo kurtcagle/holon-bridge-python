@@ -226,8 +226,8 @@ SHACL reports, which are plain 1.1.
 
 `create_holon`, `create_message` and `/ingest` take a DataBook and land its first
 `turtle`, `turtle12` or `json-ld` block, or the one that `block_id` names. The
-reader is the `databook` library, the one behind the DataBook CLIs, pinned to a
-commit in `pyproject.toml`.
+reader is the [`databook`](https://pypi.org/project/databook/) library, the one
+behind the DataBook CLIs. `constraints.txt` says which version the server gets.
 
 - A block marked `mode=printed`, `hidden` or `reference` is there to be read. It
   never lands.
