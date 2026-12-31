@@ -37,22 +37,31 @@ SPARQL graph operation over that scratch graph. Turtle 1.2 output survives
 intact, and triple counts come from `COUNT(*)` rather than from counting
 lines.
 
+**A rule can name the shapes its result must meet.** ``hb:validateWith`` takes
+the IRI of a shapes graph, and may be repeated. Such a rule is checked before it
+writes, and a violation refuses the whole run (:class:`RuleViolation`). A rule
+without it runs as it always has. What is checked follows the write mode, see
+:func:`_prepare_state`.
+
 Marked non-canonical in the Node bridge pending WG IV alignment; the same
 caveat applies here.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
+from . import fluree_shacl, shacl, write_lock
 from .conn import Conn
 from .fuseki import FusekiClient, FusekiError
-from .rdfutil import collect, local_name, pick
+from .rdfutil import collect, local_name, pick, pick_all
 from .params import Parameter, ParameterError, render_term, substitute_params
 from .sparql_kind import accepts_values_clause, form
+from .sparql_text import plain_iri
 from .turtle import escape_literal
 
 log = logging.getLogger("holonbridge.named_rules")
@@ -71,6 +80,7 @@ _RULE_FIELDS: dict[str, tuple[str, ...]] = {
     "write_mode": ("writeMode", "mode"),
     "status": ("ruleStatus", "status"),
     "order": ("order", "sequence", "priority"),
+    "validate_with": ("validateWith",),
 }
 _PARAM_LINKS = ("parameter", "parameters", "hasParameter", "param")
 _PARAM_FIELDS: dict[str, tuple[str, ...]] = {
@@ -88,6 +98,25 @@ class RuleError(RuntimeError):
 
 class RuleSuspended(RuleError):
     """The rule exists but its status forbids execution."""
+
+
+class RuleViolation(RuleError):
+    """The rule's result breaks the shapes it names, so nothing was written.
+
+    The message gives counts and graph names only. It ends up in trigger, pipeline and
+    scheduler records, whose readers may not be able to read the data. ``report`` quotes the
+    data, and whoever passes it on decides who may see it."""
+
+    def __init__(
+        self, rule_id: str, target: str, shapes: Sequence[str], report: shacl.ValidationReport
+    ) -> None:
+        count = len(report.blocking)
+        super().__init__(
+            f"rule {rule_id!r} was refused and nothing was written: its result has {count} "
+            f"violation{'' if count == 1 else 's'} of <{shacl.shapes_label(shapes)}>"
+        )
+        self.target_graph = target
+        self.report = report
 
 
 def _normalise(value: str | None, allowed: tuple[str, ...], default: str) -> str:
@@ -113,6 +142,8 @@ class NamedRule:
     params: list[Parameter] = field(default_factory=list)
     #: The registry graph this rule was read from (``None`` for one built by hand).
     registry: str | None = None
+    #: Shapes graphs the rule's result must meet before it is written.
+    validate_with: list[str] = field(default_factory=list)
 
     @property
     def declared(self) -> dict[str, Parameter]:
@@ -132,6 +163,7 @@ class NamedRule:
             "writeMode": self.write_mode,
             "ruleStatus": self.status,
             "order": self.order,  # null means the rule states no opinion
+            "validateWith": list(self.validate_with),
             "parameters": [
                 {
                     "name": p.name,
@@ -169,6 +201,9 @@ class RuleRun:
     triples_added: int
     triples_removed: int
     sparql: str
+    #: What the check found, for a rule that names shapes. Any results are warnings, as a
+    #: violation raises instead. It quotes the data, so ``as_dict`` leaves it out.
+    report: shacl.ValidationReport | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -293,6 +328,14 @@ async def load_named_rules(
                     "after those that declare one"
                 )
 
+        validate_with = pick_all(props, _RULE_FIELDS["validate_with"])
+        for name in validate_with:
+            if not plain_iri(name):
+                warnings.append(
+                    f"{rule_id}: validateWith {name!r} is not the IRI of a graph; the rule "
+                    "will be refused when it runs"
+                )
+
         rules.append(
             NamedRule(
                 id=rule_id,
@@ -306,6 +349,7 @@ async def load_named_rules(
                 description=pick(props, _RULE_FIELDS["description"]) or "",
                 params=sorted(params_by_rule.get(iri, []), key=lambda p: p.name),
                 registry=registry,
+                validate_with=sorted(validate_with),
             )
         )
 
@@ -395,6 +439,7 @@ async def execute_named_rule(
     target_graph: str | None = None,
     timeout: float | None = 60.0,
     scope: Mapping[str, Any] | None = None,
+    validate: bool = True,
 ) -> RuleRun:
     """Run a rule and apply its write mode. ``conn`` comes first, as in Node.
 
@@ -409,6 +454,12 @@ async def execute_named_rule(
     ``scope`` is the SPARQL Protocol dataset (``default_graphs`` /
     ``named_graphs``) the rule's CONSTRUCT reads, for a holon-scoped run; the
     scratch graph and the write to the target are unaffected by it.
+
+    A rule with ``validate_with`` is validated and written under the dataset's write lock
+    (:mod:`holonbridge.write_lock`), so the caller must not already hold it, and no push can
+    land between the check and the write. The CONSTRUCT itself runs before the lock is
+    taken: it can be slow, and what is checked is its result against the target as it is
+    then. ``validate=False`` skips the check, for a run that is itself part of one.
     """
 
     if not rule.runnable:
@@ -424,7 +475,15 @@ async def execute_named_rule(
             "triples it wants materialised"
         )
 
+    shapes = rule.validate_with if validate else []
+    if shapes and fluree_shacl.is_fluree(conn):
+        raise RuleError(f"rule {rule.id!r} names shapes, and rules cannot be checked on Fluree")
+    if shapes and not plain_iri(target):
+        raise RuleError(f"rule {rule.id!r}: {target!r} is not the IRI of a graph")
+
     scratch = f"urn:{conn.dataset}:rule-scratch:{uuid.uuid4().hex}"
+    report = None
+    held: asyncio.Lock | None = None
 
     try:
         turtle = await client.construct(conn, sparql, timeout=timeout, **(scope or {}))
@@ -434,6 +493,12 @@ async def execute_named_rule(
             await client.post_graph(conn, scratch, turtle)
 
         constructed = await _count(client, conn, f"GRAPH <{scratch}> {{ ?s ?p ?o }}")
+
+        if shapes:
+            lock = write_lock.for_conn(conn)
+            await lock.acquire()
+            held = lock
+            report = await _check(client, conn, rule, mode, target, scratch)
 
         if mode == "Append":
             added = await _count(
@@ -571,6 +636,8 @@ WHERE {{
         else:  # Supersede
             added, removed = await _apply_supersede(client, conn, target, scratch)
     finally:
+        if held is not None:
+            held.release()
         await client.drop_graph(conn, scratch)
 
     return RuleRun(
@@ -581,7 +648,70 @@ WHERE {{
         triples_added=added,
         triples_removed=removed,
         sparql=sparql,
+        report=report,
     )
+
+
+async def _check(
+    client: FusekiClient, conn: Conn, rule: NamedRule, mode: str, target: str, scratch: str
+) -> shacl.ValidationReport:
+    """Validate what the write would leave behind, or raise :class:`RuleViolation`."""
+    prepared = f"{scratch}:state"
+    try:
+        await client.update(conn, _prepare_state(mode, target, scratch, prepared))
+        report = await shacl.validate_prepared(
+            client,
+            conn,
+            prepared=prepared,
+            shapes_graph=rule.validate_with,
+            baseline=target if mode in _KEEPS_TARGET else None,
+        )
+    except ValueError as exc:
+        raise RuleError(
+            f"rule {rule.id!r} could not be checked, so nothing was written: {exc}"
+        ) from exc
+    finally:
+        await client.drop_graph(conn, prepared)
+    if not report.conforms:
+        raise RuleViolation(rule.id, target, rule.validate_with, report)
+    return report
+
+
+#: Modes that leave what the target already holds in place.
+_KEEPS_TARGET = ("Append", "Supersede")
+
+
+def _prepare_state(mode: str, target: str, scratch: str, prepared: str) -> str:
+    """The update that builds, in ``prepared``, the state a rule's write is judged on.
+
+    ``Replace`` and ``Sync`` leave exactly the rule's output, so that is what is validated,
+    in full: there is nothing older in the graph to blame. ``Append`` and ``Supersede`` add
+    to what is there, so the two together are validated, and only a violation the target does
+    not already have counts, as for a push.
+
+    ``Supersede`` keeps every earlier value as history, so its raw result breaks any
+    ``sh:maxCount 1``. What is validated is the reading its data is meant to have: for each
+    subject and predicate the rule derives, the new value alone.
+    """
+
+    # INSERT rather than ADD: it copes with an empty graph without SILENT, which would also
+    # hide a real failure and leave an incomplete state to be found valid.
+    def copy(source: str) -> str:
+        return (
+            f"INSERT {{ GRAPH <{prepared}> {{ ?s ?p ?o }} }} "
+            f"WHERE {{ GRAPH <{source}> {{ ?s ?p ?o }} }}"
+        )
+
+    steps = [copy(scratch)]
+    if mode in _KEEPS_TARGET:
+        steps.insert(0, copy(target))
+    if mode == "Supersede":
+        steps.insert(
+            1,
+            f"DELETE {{ GRAPH <{prepared}> {{ ?s ?p ?old }} }} WHERE {{ "
+            f"GRAPH <{scratch}> {{ ?s ?p ?new }} GRAPH <{prepared}> {{ ?s ?p ?old }} }}",
+        )
+    return " ;\n".join(steps)
 
 
 async def _apply_supersede(
@@ -666,7 +796,8 @@ async def _apply_supersede(
         for _ in range(8):
             live = await client.select(
                 conn,
-                f"""SELECT ?o WHERE {{
+                f"""PREFIX hb: <https://w3id.org/holonbridge/>
+SELECT ?o WHERE {{
   GRAPH <{target}> {{ {s_ref} {p_ref} ?o }}
   FILTER NOT EXISTS {{ <<( {s_ref} {p_ref} ?o )>> hb:supersededBy ?next }}
 }}""",
@@ -723,7 +854,8 @@ WHERE {{
 
             confirmed = await client.select(
                 conn,
-                f"""SELECT ?o WHERE {{
+                f"""PREFIX hb: <https://w3id.org/holonbridge/>
+SELECT ?o WHERE {{
   GRAPH <{target}> {{ {s_ref} {p_ref} ?o }}
   FILTER NOT EXISTS {{ <<( {s_ref} {p_ref} ?o )>> hb:supersededBy ?next }}
 }}""",

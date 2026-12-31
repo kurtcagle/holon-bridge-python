@@ -536,6 +536,79 @@ async def validate_delta(
     return _delta_result(baseline, merged, merged_turtle)
 
 
+async def require_shapes(client: FusekiClient, conn: Conn, names: Sequence[str]) -> None:
+    """Raise ``ValueError`` unless every graph in ``names`` is a plain IRI and holds something.
+
+    :func:`load_shapes` skips an empty graph when it merges several, which is right for
+    defaults and wrong for a graph somebody named: a misspelt name would check nothing."""
+    for name in names:
+        if not await _graph_has_content(client, conn, _plain_graph(name)):
+            raise ValueError(f"shapes graph <{name}> is empty or absent")
+
+
+#: Stands in for the content of an empty graph, see :func:`validate_prepared`.
+_EMPTY_MARK = "https://w3id.org/holonbridge/emptyGraph"
+
+
+async def validate_prepared(
+    client: FusekiClient,
+    conn: Conn,
+    *,
+    prepared: str,
+    shapes_graph: Sequence[str],
+    baseline: str | None = None,
+) -> ValidationReport:
+    """Validate a state somebody has already built in the scratch graph ``prepared``.
+
+    :func:`validate_full` and :func:`validate_delta` build the state from a payload, for a
+    push's two write modes. A named rule has four, so it builds its own and asks here. The
+    caller owns ``prepared`` and drops it.
+
+    With ``baseline``, a graph in the store, only results that graph does not already have
+    are reported. Every graph in ``shapes_graph`` must hold something
+    (:func:`require_shapes`).
+
+    Jena answers 404 for a graph with nothing in it, yet an empty graph can break a shape
+    (``sh:targetNode`` with ``sh:minCount``). So an empty ``prepared`` is given one triple
+    about itself, and results about that triple's subject are left out. With a ``baseline``
+    there is nothing to check: an empty state adds nothing to it.
+    """
+    if fluree_shacl.is_fluree(conn):
+        raise ValueError("validating a prepared graph is not supported on a Fluree store")
+    await require_shapes(client, conn, shapes_graph)
+    shapes = await load_shapes(client, conn, shapes_graph)
+    _reject_graph_crossing_constraints(shapes, shapes_label(shapes_graph))
+
+    if not await _graph_has_content(client, conn, prepared):
+        if baseline is not None:
+            return ValidationReport(conforms=True, mode="delta")
+        await client.update(
+            conn, f"INSERT DATA {{ GRAPH <{prepared}> {{ <{prepared}> <{_EMPTY_MARK}> true }} }}"
+        )
+
+    async def run(graph: str) -> ValidationReport:
+        turtle = await client.shacl_validate(conn, target_graph=graph, shapes_turtle=shapes)
+        try:
+            report = parse_report(turtle)
+        except Exception as exc:  # noqa: BLE001 - rdflib raises several parser types
+            detail = " ".join(str(exc).split())[:200]
+            raise ValueError(
+                f"the validation report could not be read, so nothing can be said for the "
+                f"result. Parser said: {detail}"
+            ) from exc
+        if not report.conforms and not report.results:
+            raise ValueError("the store reported a violation without saying which")
+        report.results = [r for r in report.results if r.get("focusNode") != prepared]
+        report.conforms = not report.blocking
+        return report
+
+    if baseline is not None and await _graph_has_content(client, conn, _plain_graph(baseline)):
+        before = await run(baseline)
+        after = await run(prepared)
+        return _delta_result(before, after, after.turtle)
+    return await run(prepared)
+
+
 async def validate_stored(
     client: FusekiClient,
     conn: Conn,
@@ -793,6 +866,8 @@ async def _apply_reduction(
             params={"scope_graph": scratch},
             write_mode="Replace",
             target_graph=scratch,
+            # This is a step of a validation, which already holds the write lock.
+            validate=False,
         )
     except (RuleError, ParameterError) as exc:
         raise ValueError(f"reduction rule {rule_id!r} failed: {exc}") from exc

@@ -135,7 +135,7 @@ Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 | `POST` | `/named-queries/reload` | Discard the cached registry |
 | `GET` | `/named-rules` | Registered rules, `?rule_status=` |
 | `GET` | `/named-rule/{id}` | Full definition including the CONSTRUCT body |
-| `POST` | `/named-rule/{id}/run` | Materialise; `write_mode` override, `dry_run` |
+| `POST` | `/named-rule/{id}/run` | Materialise; `write_mode` override, `dry_run`. A rule with `hb:validateWith` is checked first: 422 on a violation |
 | `POST` | `/named-rules/run` | Fire every active rule once, in order |
 | `POST` | `/named-rules/reload` | Discard the cached registry |
 | `POST` | `/graph-op` | CLEAR, DROP, CREATE, COPY, MOVE, ADD |
@@ -613,6 +613,38 @@ operation over that scratch graph. Turtle 1.2 output survives intact, and
 triple counts come from `COUNT(*)` rather than from counting lines. The
 scratch graph is dropped in a `finally`, including when the CONSTRUCT times
 out.
+
+**A rule can name the shapes its result must meet.** Add `hb:validateWith` with
+the IRI of a shapes graph, once or several times, and the bridge checks the
+result before it writes. A violation is a 422 that says what broke, and nothing
+is written. A rule without it runs as it always has.
+
+```turtle
+<urn:ds:named-rule:train-status> a hb:NamedRule ;
+    hb:id           "train-status" ;
+    hb:construct    "CONSTRUCT { ... } WHERE { ... }" ;
+    hb:targetGraph  <urn:ds:trains> ;
+    hb:writeMode    "Append" ;
+    hb:validateWith <urn:ds:shacl> .
+```
+
+- **What is checked follows the write mode.** `Replace` and `Sync` leave exactly
+  the rule's output, so the output is checked in full. `Append` and `Supersede`
+  add to the target, so the two are checked together, and only a violation the
+  target does not already have refuses the run, as for a push in delta mode.
+  Under `Supersede` the new value is checked without the ones it replaces, which
+  stay in the graph as history.
+- **It holds for every way of running the rule**: one run, `/named-rules/run`,
+  pipeline stages, scheduled tasks and triggers. A proposal from a reviewed
+  trigger is checked when somebody approves it, unless they name a
+  `shapes_graph` of their own.
+- **A check that cannot be made refuses the run.** That goes for a shapes graph
+  that is empty or misspelt, and for a shape the bridge cannot enforce.
+- `sh:Warning` and `sh:Info` do not refuse. They come back under `validation`.
+- The results quote the shapes and the data, so a caller who cannot read those
+  graphs gets the counts alone. So do trigger, pipeline and scheduler records.
+- Only the shapes the rule names are used. `SHACL_REQUIRED` and the context
+  shapes do not apply to rules, unless a rule names those graphs.
 
 `$this` is bound with a trailing `VALUES` clause rather than pasted in
 textually. SPARQL admits a `ValuesClause` after a `ConstructQuery`, so the
