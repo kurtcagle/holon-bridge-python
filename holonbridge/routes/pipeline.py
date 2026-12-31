@@ -376,9 +376,10 @@ async def pipeline_run(
     personas: PersonasDep,
 ) -> dict:
     """Gates the entry point: whether this caller's persona can reach the
-    named *pipeline* at all, same shape as `run_named_rule`. Does NOT gate
-    what the pipeline does internally -- see this module's docstring for
-    why that's a separate, larger, not-yet-attempted fix.
+    named *pipeline* at all, same shape as `run_named_rule`. What its rule
+    stages read and write is checked against this caller too, before any stage
+    runs (`pipeline.run_pipeline`). Whether each rule and projection inside is
+    itself *reachable* is not -- see this module's docstring.
     """
     await _load_and_authorise_pipeline(body.pipeline, conn, client, animus, personas)
 
@@ -621,6 +622,7 @@ async def ingest(
     client: ClientDep,
     settings: SettingsDep,
     animus: AnimusDep,
+    personas: PersonasDep,
 ) -> dict:
     """Accept a payload, validate it, land it, and optionally run a pipeline.
 
@@ -792,7 +794,12 @@ async def ingest(
         return _with_receipt(message.as_dict(), packet, databook)
 
     manifest = await load_manifest(client, conn, body.pipeline)
-    if not manifest.nodes:
+    # As for /pipeline-run: one this caller's persona cannot reach reads as unknown.
+    persona, _source = personas.get(person_id=animus.person, dataset=conn.dataset)
+    reachable = await _reachable_pipeline_ids(
+        [{"graph": manifest.graph, "id": body.pipeline}], conn, client, persona
+    )
+    if not manifest.nodes or not reachable:
         mark_completed(message, failed=True, error=f"unknown pipeline {body.pipeline!r}")
         await store.save(conn, message)
         raise HTTPException(

@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.66
+version: 1.0.67
 created: 2026-09-27
 updated: 2026-12-31
 author:
@@ -45,6 +45,16 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-31 (running a named rule needs the access to do what it does)
+
+- **Running a rule now checks the caller's access to the graphs involved.** The caller needs write access to the graph
+  the run writes, replace access too for `Replace`, `Sync` and `Supersede`, and read access to what the rule reads.
+  Administrators are unaffected. [PR 144](https://github.com/kurtcagle/holon-bridge-python/pull/144).
+- **Pipelines ask the same of whoever starts them**, for every rule stage, before the first one runs. That goes for
+  `/ingest` with a `pipeline` too, which now also treats a pipeline the caller cannot reach as unknown.
+- Triggers and scheduled tasks don't change. A trigger's definer was held to this already, and only an administrator can
+  set up a task.
 
 ### 2026-12-31 (named rules can be checked before they write)
 
@@ -1355,6 +1365,18 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-31-f a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "A pipeline checks its rule stages against whoever starts it" ;
+    dcterms:description "run_pipeline with a requested_by person checks every stage that names a rule before the first stage runs, and refuses the whole run if one fails. /ingest with a pipeline resolves it through persona reachability, as /pipeline-run does. Runs by the scheduler have no person and are not checked; only administrators set up tasks." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/144> .
+
+hb:release-2026-12-31-e a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "Running a named rule needs the access to do what it does" ;
+    dcterms:description "/named-rule/{id}/run and /named-rules/run ask for check_write on the graph the run writes, a target_graph override included, check_replace as well for Replace, Sync and Supersede, and the read check of an ad-hoc query on the bound CONSTRUCT. A refusal is a 403 before anything is read or written. Administrators bypass the grants." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/144> .
 
 hb:release-2026-12-31-d a hb:ReleaseNote ;
     dcterms:date "2026-12-31"^^xsd:date ;

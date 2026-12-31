@@ -459,6 +459,8 @@ def test_somebody_who_cannot_read_the_shapes_gets_counts_and_no_data(world):
     world.load(private, STATUS_SHAPES)
     world.load(world.source, 'ex:t2 ex:raw "exploded" .')
     world.rule(shapes=[private])
+    world.load(world.graph("holons"), f"""
+        <{world.target}> <https://w3id.org/holon/grantsWrite> <urn:{world.ds}:person:jane> .""")
     assert "results" in world.run(422)
     detail = world.run(422, who="jane")
     assert detail["violations"] == 1 and "resultsWithheld" in detail

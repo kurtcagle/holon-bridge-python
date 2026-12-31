@@ -403,12 +403,19 @@ async def run_pipeline(
     as the bridge, so it matters only to a stage that must act *as someone*:
     an ``agent`` stage places its call as this person, under their access.
 
+    It also decides which rule stages may run. The person must be able to do what
+    each rule does (:func:`_authorize_rule_stages`), or the run is refused before
+    any stage starts. A run with no person comes from the scheduler, which only
+    an administrator can give work to.
+
     ``conn`` comes first and is a frozen value, so it is safe to hold across
     the await points of a background task — unlike a request object, which is
     not valid once the response has gone out.
     """
     order = topological_order(manifest)
     rules = await load_named_rules(client, conn)
+    if requested_by is not None:
+        await _authorize_rule_stages(conn, client, order, rules, params, requested_by)
     #: This run's own context-only results, keyed by the producing stage's
     #: IRI (matching how ``node.depends_on`` itself records dependencies) --
     #: never written to any graph, never persisted past this call. See the
@@ -473,6 +480,52 @@ async def run_pipeline(
                 return message
 
     return message
+
+
+async def _authorize_rule_stages(
+    conn: Conn,
+    client: FusekiClient,
+    order: list[PipelineNode],
+    rules,  # RuleLoadResult
+    params: Mapping[str, Any] | None,
+    person: str,
+) -> None:
+    """Refuse the run if ``person`` could not do themselves what one of its rules does.
+
+    Asked of every stage that names a rule, before the first one runs, so that a run
+    is not left half done. A stage that is broken in itself (no such rule, a missing
+    parameter) is passed over here: it fails when it is reached, and reads nothing."""
+    from .trigger_authz import (  # noqa: PLC0415 - cycle with triggers
+        TriggerDenied,
+        authorize_reads,
+        authorize_rule_run,
+    )
+
+    async def query_fn(q: str) -> dict:
+        return await client.select(conn, q)
+
+    for node in order:
+        rule = rules.by_id(node.rule) if node.rule else None
+        if rule is None or node.kind == "Source":
+            continue
+        try:
+            sparql = bind_rule(rule, params)
+        except (RuleError, ParameterError):
+            continue
+        try:
+            if node.context_only:
+                await authorize_reads(
+                    query_fn, conn, person, label="rule", ident=rule.id, sparql=sparql
+                )
+            else:
+                as_run = replace(rule, target_graph=node.target_graph or rule.target_graph)
+                await authorize_rule_run(query_fn, conn, person, rule=as_run, sparql=sparql)
+        except TriggerDenied as exc:
+            why = exc.detail if isinstance(exc.detail, str) else exc.reason  # names the graph
+            raise PipelineError(
+                f"nothing was run: stage {node.id!r} runs rule {rule.id!r}, and whoever starts "
+                f"the pipeline must be able to do what it does: {why}"
+            ) from exc
 
 
 async def _run_rule_stage(

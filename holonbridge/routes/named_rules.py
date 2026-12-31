@@ -18,9 +18,19 @@ everywhere else in this codebase. See ``graph_op``'s own docstring for
 exactly which grant each of the six operations needs and why. ``DELETE
 /graph`` (``routes/graphs.py``) is the other half of that same audit
 finding and remains ungated -- not touched here.
+
+CHANGED 2026-12-31: running a rule needs the caller to be able to do what the
+rule does. Reaching it was enough, and the run writes as the bridge, into
+whatever ``target_graph`` the request named. The caller now needs write access
+to the graph this run writes (replace access too for ``Replace``, ``Sync`` and
+``Supersede``) and read access to the graphs its CONSTRUCT reads, as a trigger's
+definer does (``trigger_authz.authorize_rule_run``). Administrators bypass the
+grants, as everywhere. Pipelines ask the same of whoever starts them.
 """
 
 from __future__ import annotations
+
+from dataclasses import replace
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -38,13 +48,14 @@ from ..named_rules import (
     RuleError,
     RuleSuspended,
     RuleViolation,
+    bind_rule,
     execute_named_rule,
     load_holon_named_rules,
     load_named_rules,
 )
 from ..params import ParameterError
 from ..toolset import bind_persona_param, resolve_reachable
-from ..trigger_authz import TriggerDenied, authorize_reads
+from ..trigger_authz import TriggerDenied, authorize_reads, authorize_rule_run
 from .graphs import authorize_graph_read
 from .holon_scope import holon_view, scope_dataset
 
@@ -260,8 +271,6 @@ async def run_named_rule(
         scope = await _holon_run_scope(view, rule, body.target_graph, conn, client, animus)
 
     if body.dry_run:
-        from ..named_rules import bind_rule  # noqa: PLC0415 - only needed here
-
         try:
             sparql = bind_rule(rule, params)
         except ParameterError as exc:
@@ -409,7 +418,19 @@ async def _report_for(conn, client, animus, rule, target: str, report) -> dict: 
 
 
 async def _run(conn, client, animus, rule, params, write_mode, timeout, target_graph=None, scope=None) -> dict:  # noqa: ANN001
+    async def query_fn(q: str) -> dict:
+        return await client.select(conn, q)
+
     try:
+        as_run = replace(
+            rule,
+            target_graph=target_graph or rule.target_graph,
+            write_mode=(write_mode or rule.write_mode).capitalize(),
+        )
+        audit.annotate(graphs=[as_run.target_graph], write_mode=as_run.write_mode)
+        await authorize_rule_run(
+            query_fn, conn, animus.person, rule=as_run, sparql=bind_rule(rule, params)
+        )
         run = await execute_named_rule(
             conn,
             client,
@@ -420,6 +441,9 @@ async def _run(conn, client, animus, rule, params, write_mode, timeout, target_g
             timeout=timeout,
             **({"scope": scope} if scope else {}),
         )
+    except TriggerDenied as exc:
+        audit.annotate(reason=exc.reason)
+        raise HTTPException(exc.status, detail=exc.detail) from exc
     except RuleSuspended as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT,

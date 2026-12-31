@@ -51,6 +51,10 @@ async def run_named_rule(
     mode that makes a rule safely re-runnable. Supply ``$this`` in ``params``
     to bind a focus node. Suspended and deprecated rules are refused.
 
+    You need write access to the graph this run writes (replace access too for
+    ``Replace``, ``Sync`` and ``Supersede``) and read access to what the rule
+    reads; a 403 says which is missing.
+
     A rule with ``validateWith`` is checked against those SHACL shapes before it
     writes. A violation is a 422, nothing is written, and the answer says what
     broke. Warnings don't stop it and come back under ``validation``.
