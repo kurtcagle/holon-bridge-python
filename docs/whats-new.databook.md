@@ -2,9 +2,9 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.63
+version: 1.0.64
 created: 2026-09-27
-updated: 2026-12-29
+updated: 2026-12-30
 author:
   - name: Kurt Cagle
     iri: https://holongraph.com/people/kurt-cagle
@@ -45,6 +45,13 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-30 (the DataBook reader comes from PyPI)
+
+- **The `databook` library is now installed from PyPI**, where version 2.0.0 is out, and no longer from a commit on
+  GitHub. It reads DataBooks exactly as that commit did. `pyproject.toml` takes any version 2, and `constraints.txt`
+  says which one the server gets. An update that uses `constraints.txt` needs nothing else.
+  [PR 141](https://github.com/kurtcagle/holon-bridge-python/pull/141).
 
 ### 2026-12-29 (one DataBook reader, shared with the DataBook CLIs)
 
@@ -1329,6 +1336,12 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-30-a a hb:ReleaseNote ;
+    dcterms:date "2026-12-30"^^xsd:date ;
+    rdfs:label "The DataBook reader comes from PyPI" ;
+    dcterms:description "pyproject.toml requires databook>=2.0,<3 in place of a commit of kurtcagle/databook, and constraints.txt has databook==2.0.0. Between the two, only the library's version number differs. The hatch setting for direct references is gone, since nothing uses one." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/141> .
 
 hb:release-2026-12-29-f a hb:ReleaseNote ;
     dcterms:date "2026-12-29"^^xsd:date ;
