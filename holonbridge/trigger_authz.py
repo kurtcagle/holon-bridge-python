@@ -129,6 +129,17 @@ async def authorize_reads(
         )
 
 
+async def authorize_rule_run(
+    query_fn: QueryFn, conn: Conn, person: str | None, *, rule: NamedRule, sparql: str
+) -> None:
+    """May ``person`` run ``rule`` themselves? It runs as the bridge, so they must be able to do
+    what it does: read what ``sparql``, the rule as it is bound for this run, reads, and write
+    ``rule.target_graph`` in ``rule.write_mode``. For a run that overrides the target or the
+    mode, pass a copy of the rule that has the ones it will use."""
+    await authorize_firing(query_fn, conn, person, rule=rule, review_required=False)
+    await authorize_reads(query_fn, conn, person, label="rule", ident=rule.id, sparql=sparql)
+
+
 def bound_condition(condition: NamedQuery) -> str:
     try:
         return apply_query_params(condition, {}).sparql

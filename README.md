@@ -614,6 +614,14 @@ triple counts come from `COUNT(*)` rather than from counting lines. The
 scratch graph is dropped in a `finally`, including when the CONSTRUCT times
 out.
 
+**Running a rule takes the access to do what it does.** A rule runs as the
+bridge, so whoever runs it needs `holon:grantsWrite` on the graph this run
+writes (`grantsReplace` as well for `Replace`, `Sync` and `Supersede`) and read
+access to the graphs its CONSTRUCT reads. A `target_graph` in the request counts
+as the target. Pipelines ask the same of whoever starts them, for every rule
+stage, before the first one runs. Administrators need no grants, and scheduled
+tasks are theirs to set up.
+
 **A rule can name the shapes its result must meet.** Add `hb:validateWith` with
 the IRI of a shapes graph, once or several times, and the bridge checks the
 result before it writes. A violation is a 422 that says what broke, and nothing
