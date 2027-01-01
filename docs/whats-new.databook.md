@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.68
+version: 1.0.69
 created: 2026-09-27
 updated: 2026-12-31
 author:
@@ -45,6 +45,16 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-31 (the answer of `/ingest` says what landed)
+
+- **Fixed: the ingest stage always said 0 triples.** `triplesWritten` is now the number of triples in the payload, RDF 1.2
+  included. It doesn't say how much the graph grew: merging the same payload again gives the same number.
+  [PR 146](https://github.com/kurtcagle/holon-bridge-python/pull/146).
+- **The answer has the result of the shapes check**, in `validated` and `validation`, as `/graph/push` has. So the sender
+  sees warnings too, which don't stop a payload and were not mentioned.
+- **RDF blocks that were not landed are named in `warnings`.** `/ingest` takes the first `turtle`, `turtle12` or `json-ld`
+  block of a DataBook and no other, which hasn't changed.
 
 ### 2026-12-31 (running a stored query needs the access to do what it does)
 
@@ -1376,6 +1386,24 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-31-l a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "RDF blocks that /ingest leaves out are named" ;
+    dcterms:description "DataBook.left_out(block) gives W_BLOCKS_NOT_LANDED with the id and language of each other turtle, turtle12, json-ld, trig or shacl block that has content and is not a sample. /ingest adds it to the warnings in its answer, for an inline DataBook and a fetched one. create_holon and create_message are unchanged." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/146> .
+
+hb:release-2026-12-31-k a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "/ingest answers with the result of the shapes check" ;
+    dcterms:description "The answer has validated and validation from write_turtle_to_graph, so the sender sees sh:Warning and sh:Info results. The detail of the ingest stage says in a few words whether the payload was checked, and is kept with the hb:Message." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/146> .
+
+hb:release-2026-12-31-j a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "The ingest stage counts the triples it wrote" ;
+    dcterms:description "triplesWritten of the ingest stage, in the answer and in the hb:Message, is the number of distinct triples in the payload, counted with pyoxigraph so that RDF 1.2 is read. It was always 0." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/146> .
 
 hb:release-2026-12-31-i a hb:ReleaseNote ;
     dcterms:date "2026-12-31"^^xsd:date ;

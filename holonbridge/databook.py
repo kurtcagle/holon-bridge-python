@@ -27,6 +27,9 @@ from databook.document import parse as _parse
 #: The languages ingestion can land.
 DATA_LANGUAGES = ("turtle", "turtle12", "json-ld")
 
+#: The languages that hold RDF, whether ingestion can land them or not.
+RDF_LANGUAGES = (*DATA_LANGUAGES, "trig", "shacl")
+
 
 @dataclass
 class Block:
@@ -104,6 +107,22 @@ class DataBook:
         raise ValueError(
             "DataBook has no turtle, turtle12, or json-ld block to ingest"
             + (": those it has are marked printed, hidden or reference" if data else "")
+        )
+
+    def left_out(self, landed: Block) -> str | None:
+        """A warning that names the RDF blocks beside ``landed``, if there are any.
+
+        Samples and empty blocks are not in it: nobody expects those to land."""
+        others = [
+            f"{b.id or 'a block with no id'} ({b.lang})"
+            for b in self.blocks
+            if b is not landed and b.lang in RDF_LANGUAGES and b.body.strip() and not b.is_sample
+        ]
+        if not others:
+            return None
+        return (
+            f"W_BLOCKS_NOT_LANDED: only {landed.id or 'the first block'} ({landed.lang}) was landed, "
+            f"not {', '.join(others)}"
         )
 
     @property

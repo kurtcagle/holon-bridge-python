@@ -124,3 +124,29 @@ def test_render_makes_a_fence_longer_than_the_ones_inside():
         f"````markdown\n{body}\n````\n"
     )
     assert DataBook.parse(text).block("inner").body == body
+
+
+def _blocks(*blocks: str) -> DataBook:
+    return DataBook.parse("---\nid: x\n---\n\n" + "\n\n".join(blocks) + "\n")
+
+
+def test_the_rdf_blocks_that_are_not_landed_are_named():
+    t = "<urn:a> <urn:b> <urn:c> ."
+    db = _blocks(
+        f"<!-- databook:id: nodes -->\n```turtle\n{t}\n```",
+        f"<!-- databook:id: effects -->\n```turtle12\n{t}\n```",
+        f"```trig\n{t}\n```",
+        f"<!-- databook:id: shapes -->\n```shacl\n{t}\n```",
+        "```sparql\nASK {}\n```",
+        "```turtle\n```",
+        f"<!-- mode=printed -->\n```turtle\n{t}\n```",
+    )
+    assert db.left_out(db.primary_graph_block()) == (
+        "W_BLOCKS_NOT_LANDED: only nodes (turtle) was landed, "
+        "not effects (turtle12), a block with no id (trig), shapes (shacl)"
+    )
+
+
+def test_nothing_is_said_when_the_only_rdf_block_is_landed():
+    db = _blocks("```turtle\n<urn:a> <urn:b> <urn:c> .\n```", "```sparql\nASK {}\n```")
+    assert db.left_out(db.primary_graph_block()) is None

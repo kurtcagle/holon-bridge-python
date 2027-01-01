@@ -630,6 +630,40 @@ def test_ingest_lands_an_inline_payload(client, stub):
     assert body["stages"][0]["status"] == "Completed"
 
 
+def test_ingest_says_how_many_triples_it_wrote(client, stub):
+    turtle = "@prefix ex: <https://example.org/> . ex:a ex:p 1, 1 ~ ex:r {| ex:q 2 |} ."
+    request = {"json": {"turtle": turtle, "graph_iri": "urn:ds:holons"}, "headers": auth()}
+    # ex:a ex:p 1, the reifier, and what is said of it; the same when it is sent again
+    for _ in range(2):
+        assert client.post("/ingest", **request).json()["stages"][0]["triplesWritten"] == 3
+
+
+def test_ingest_says_what_the_shapes_check_found(client, stub):
+    request = {"turtle": "<urn:a> <urn:b> <urn:c> .", "graph_iri": "urn:ds:holons"}
+    unchecked = client.post("/ingest", json=request, headers=auth()).json()
+    assert (unchecked["validated"], unchecked["validation"]) == (False, None)
+    assert unchecked["stages"][0]["detail"] == "merge into <urn:ds:holons>, not checked against shapes"
+
+    stub.graphs["urn:ds:shacl"] = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n"
+    checked = client.post(
+        "/ingest", json={**request, "shapes_graph": "urn:ds:shacl"}, headers=auth()
+    ).json()
+    assert checked["validated"] is True and checked["validation"]["conforms"] is True
+    assert checked["stages"][0]["detail"] == (
+        "merge into <urn:ds:holons>, no new violations, 0 warning(s)"
+    )
+
+
+def test_ingest_names_the_blocks_it_left_out(client):
+    more = "\n<!-- databook:id: more -->\n```turtle\n<urn:d> <urn:e> <urn:f> .\n```\n"
+    plain = client.post("/ingest", json={"databook": DATABOOK_TEXT}, headers=auth()).json()
+    assert "warnings" not in plain
+    body = client.post("/ingest", json={"databook": DATABOOK_TEXT + more}, headers=auth()).json()
+    assert [w.split(":")[0] for w in body["warnings"]] == ["W_BLOCKS_NOT_LANDED"]
+    assert body["warnings"][0].endswith("not more (turtle)")
+    assert body["stages"][0]["triplesWritten"] == 1
+
+
 def test_ingest_needs_exactly_one_source(client):
     both = client.post(
         "/ingest",
