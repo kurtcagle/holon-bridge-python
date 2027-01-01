@@ -778,7 +778,7 @@ async def ingest(
                 packet = await record_packet(
                     client=client,
                     conn=conn,
-                    frontmatter=databook.frontmatter,
+                    book=databook,
                     payload=turtle,
                     payload_graph=graph_iri,
                     packet_id=message.id,
@@ -797,6 +797,7 @@ async def ingest(
                     status.HTTP_502_BAD_GATEWAY,
                     detail={"error": "packet_record_failed", "messageId": message.id, "message": error},
                 ) from exc
+            databook.warnings.extend(packet.warnings)
             packet_stage.status = "Completed"
             packet_stage.detail = f"{packet.status} <{packet.iri}>"
 

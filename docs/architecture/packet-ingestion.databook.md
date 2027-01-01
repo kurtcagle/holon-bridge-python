@@ -193,6 +193,15 @@ status `Received` and fire any handler it liked. A test pushes exactly that
 header and shows the forged node reaches the header graph and nowhere a
 condition looks.
 
+**The same graph has the header's standard fields.** The title, the version, the
+process stamp and so on get the predicates that `databook push` gives them, from
+the core header shapes, then the shapes of the profiles it declares, then the
+DataBook's own. They only add to the lift: where both give a field the same
+predicate, the lift's triple stays and the other is left out. The two agree with
+`databook push`, except in the form of such a value (a date that the context
+doesn't type is a plain string here and an `xsd:date` there). They are the
+sender's words as much as the lift is, so they stay in quarantine with it.
+
 **A lift that fails does not fail the ingest.** The payload has already landed.
 The failure is recorded on the receipt (`hb:headerLift`).
 

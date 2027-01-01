@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.69
+version: 1.0.70
 created: 2026-09-27
 updated: 2026-12-31
 author:
@@ -45,6 +45,15 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-31 (a header with a context keeps its standard fields too)
+
+- **The header graph of a packet now has the standard fields as well**, such as the title and the process stamp, with the
+  predicates that `databook push` gives them. Until now it had only what the header's own `@context` names. Nothing that
+  was in it is changed or left out. A header without a `@context` still gets no graph. [PR 147](https://github.com/kurtcagle/holon-bridge-python/pull/147).
+- **Fields that a profile or the DataBook's own shapes name are in it too.** A profile is never fetched: it has to be one
+  that comes with DataBook, or the DataBook has to hold a copy.
+- **DataBook library 2.1.0**, which has the header fields. `pyproject.toml` now asks for 2.1 or later.
 
 ### 2026-12-31 (the answer of `/ingest` says what landed)
 
@@ -1386,6 +1395,18 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-31-n a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "DataBook library 2.1.0" ;
+    dcterms:description "constraints.txt has databook==2.1.0 in place of 2.0.1, and pyproject.toml takes databook>=2.1,<3, since packet.py uses databook.header.fields_of and HeaderFields.describe. Reading and writing DataBooks do not change." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/147> .
+
+hb:release-2026-12-31-m a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "The header graph of a packet has the standard header fields" ;
+    dcterms:description "packet.standard_fields adds the triples that the core header shapes, the shapes of declared profiles and the DataBook's own shapes give, beside the JSON-LD lift, in the same per-packet graph. A field that the lift has under the same predicate is left to the lift. Without an id that is an absolute IRI, the standard fields are left out with W_HEADER_NO_ID. The warnings are in the answer of /ingest." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/147> .
 
 hb:release-2026-12-31-l a hb:ReleaseNote ;
     dcterms:date "2026-12-31"^^xsd:date ;

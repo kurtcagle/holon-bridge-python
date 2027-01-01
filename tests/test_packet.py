@@ -434,6 +434,96 @@ def test_a_header_context_is_lifted_into_its_own_graph(client, stub, hook_calls)
     assert order == ["urn:ds:sensor-grid", header_graph, INBOX]
 
 
+DATABOOK_WITH_BOTH = """---
+"@context":
+  ex: https://example.org/ns#
+  id: "@id"
+  confidence: ex:confidence
+  version: https://w3id.org/databook/header#version
+  created: https://w3id.org/databook/header#created
+  label: https://w3id.org/databook/header#title
+id: https://example.org/d1
+type: databook
+title: "Both"
+label: "From the context"
+version: 1.0.0
+created: 2026-12-31
+confidence: MEDIUM
+mood: calm
+process:
+  transformer: "Script"
+  inputs:
+    - iri: https://example.org/source
+graph:
+  named_graph: urn:ds:sensor-grid
+---
+
+```turtle
+<urn:a> <urn:b> <urn:c> .
+```
+
+```shacl
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+[] a sh:NodeShape ; sh:targetClass <https://w3id.org/databook/header#DataBookHeader> ;
+  sh:property [ sh:path <https://example.org/ns#mood> ; sh:codeIdentifier "mood" ] .
+```
+"""
+
+FIELD = "https://w3id.org/databook/header#"
+
+
+def header_triples(client, stub, text) -> Graph:
+    packet = ingest(client, text).json()["packet"]
+    return triples(dict(stub.pushed)[packet["headerGraph"]])
+
+
+def test_the_header_graph_has_what_the_context_and_what_the_shapes_say(client, stub, hook_calls):
+    g = header_triples(client, stub, DATABOOK_WITH_BOTH)
+    doc = URIRef("https://example.org/d1")
+    assert (doc, URIRef("https://example.org/ns#confidence"), Literal("MEDIUM")) in g
+    assert (doc, URIRef("https://example.org/ns#mood"), Literal("calm")) in g  # by its own shape
+    process = g.value(doc, URIRef(f"{FIELD}process"))
+    assert (process, URIRef(f"{FIELD}transformer"), Literal("Script")) in g
+    assert list(g.objects(process, URIRef(f"{FIELD}input")))
+
+
+def test_the_standard_fields_only_add_to_what_the_lift_gives(client, stub, hook_calls):
+    import yaml
+
+    lifted = triples(lift_header(yaml.safe_load(DATABOOK_WITH_BOTH.split("---")[1]))[0])
+    g = header_triples(client, stub, DATABOOK_WITH_BOTH)
+    assert all(t in g for t in lifted) and len(g) > len(lifted)
+    doc = URIRef("https://example.org/d1")
+    # The context gives these the predicate that the shapes do, so they are there once.
+    for name in ("version", "created"):
+        assert len(list(g.objects(doc, URIRef(FIELD + name)))) == 1
+    # It gives another field the predicate of `title`, and neither is lost.
+    titles = {str(o) for o in g.objects(doc, URIRef(f"{FIELD}title"))}
+    assert titles == {"Both", "From the context"}
+
+
+def test_a_value_that_cannot_be_an_iri_is_left_out_and_named(client, stub, hook_calls):
+    text = DATABOOK_WITH_BOTH.replace("iri: https://example.org/source", "iri: not an iri")
+    body = ingest(client, text).json()
+    assert body["status"] == "Completed"
+    assert any(w.startswith("W_HEADER_NOT_AN_IRI") for w in body["warnings"])
+    assert "not an iri" not in dict(stub.pushed)[body["packet"]["headerGraph"]]
+
+
+def test_a_header_without_an_absolute_id_keeps_its_lift(client, stub, hook_calls):
+    text = DATABOOK_WITH_BOTH.replace("id: https://example.org/d1\n", "")
+    body = ingest(client, text).json()
+    assert body["packet"]["headerLift"] == "lifted"
+    assert any(w.startswith("W_HEADER_NO_ID") for w in body["warnings"])
+    g = triples(dict(stub.pushed)[body["packet"]["headerGraph"]])
+    assert list(g.subjects(URIRef("https://example.org/ns#confidence"), Literal("MEDIUM")))
+
+
+def test_a_header_without_a_context_still_gets_no_graph(client, stub, hook_calls):
+    packet = ingest(client, DATABOOK_WITH_PROFILE).json()["packet"]
+    assert packet["headerLift"] == "none" and "headerGraph" not in packet
+
+
 def test_a_header_cannot_forge_a_receipt(client, stub, hook_calls):
     """The header names a node of type hb:Packet with status Received. Those
     triples are the sender's, so they must land in the per-packet header graph
