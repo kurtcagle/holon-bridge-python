@@ -2,7 +2,7 @@
 id: https://w3id.org/databook/holon-bridge-python-whats-new
 title: "What's New — holon-bridge-python"
 type: databook
-version: 1.0.67
+version: 1.0.68
 created: 2026-09-27
 updated: 2026-12-31
 author:
@@ -45,6 +45,17 @@ process:
    not needed yet.
 
 ## Log
+
+### 2026-12-31 (running a stored query needs the access to do what it does)
+
+- **Running a stored query now checks what the caller may read**, as sending the same text to `/sparql/select` does.
+  The caller needs read access to every graph the query reads, its `targetGraph` and a graph supplied by a parameter
+  included. A query over graphs it does not name (`GRAPH ?g`) is for administrators. Named projections and projection
+  hooks ask the same. Administrators are unaffected. [PR 145](https://github.com/kurtcagle/holon-bridge-python/pull/145).
+- **A stored update can still be given to people without giving them its graph**, where its definition names the graph.
+  Where a parameter picks the graph, the caller needs write access to it.
+- **Fixed: a value with an apostrophe failed where a stored query writes its placeholder inside quotes.** Placeholders
+  belong outside quotes.
 
 ### 2026-12-31 (running a named rule needs the access to do what it does)
 
@@ -1365,6 +1376,24 @@ process:
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+
+hb:release-2026-12-31-i a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "A value with an apostrophe works where a placeholder is written inside quotes" ;
+    dcterms:description "substitute_params renders a complete term, which fits only where the query puts the placeholder on its own. Inside a single-quoted string the term is now escaped for that string; inside a double-quoted one a term with quotes is refused with a 400. Placeholders outside quotes are rendered as before." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/145> .
+
+hb:release-2026-12-31-h a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "A stored update whose graph comes from a parameter needs the caller's own write access" ;
+    dcterms:description "An update whose definition names its graphs keeps definer's rights: it was checked against whoever registered it, and reaching it is enough. Where a parameter supplies or changes the graphs, run asks authorize_update of the caller, as /sparql/update does." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/145> .
+
+hb:release-2026-12-31-g a hb:ReleaseNote ;
+    dcterms:date "2026-12-31"^^xsd:date ;
+    rdfs:label "Running a stored query needs read access to what it reads" ;
+    dcterms:description "/named-query/{id}/run, /named-projection/{id}/run and projection hooks over a named query put the bound text through the read check of an ad-hoc query, with its target graph and holon scope. A refusal is a 403 before anything is read. A pending delivery whose graph a parameter picked can be collected only by an administrator, because the record does not say which graph it holds. Administrators bypass the check." ;
+    rdfs:seeAlso <https://github.com/kurtcagle/holon-bridge-python/pull/145> .
 
 hb:release-2026-12-31-f a hb:ReleaseNote ;
     dcterms:date "2026-12-31"^^xsd:date ;

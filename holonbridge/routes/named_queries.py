@@ -92,6 +92,13 @@ as registration checked. ``register`` writes into the holon's first own
 ``named-query`` graph (409 ``no_registry_graph`` when it has none: add one
 with ``add_holon_graph``) and ``delete`` removes only from a graph the holon
 owns, never from an inherited or dataset one (409 ``not_own_registry``).
+
+CHANGED 2026-12-31: ``run`` asks what the caller may do, not only whether they can
+reach the query. A read is checked as ``POST /sparql/select`` checks the same text:
+the caller must be able to read every graph it reads, its ``targetGraph`` included,
+and a graph that is not named outright (``GRAPH ?g``) is for administrators. An update keeps the definer's rights described above,
+unless a parameter picks its graph: then the caller needs the access a raw update
+does. See ``trigger_authz.authorize_stored_update``.
 """
 
 from __future__ import annotations
@@ -105,7 +112,7 @@ from ..acl import analyse_graph_refs, authorize_update, check_replace, check_wri
 from ..deps import AnimusDep, ClientDep, ConnDep, PersonasDep, RegistryDep
 from ..fuseki import FusekiError
 from ..holon_registry import RegistryView, registry_view
-from .holon_scope import holon_view, scope_dataset
+from .holon_scope import authorize_stored_query, holon_view, scope_dataset
 from ..trigger_hook import after_write_update
 from ..named_queries import (
     apply_query_params,
@@ -408,6 +415,10 @@ async def run_named_query(
         graph = None
         envelope["scope"] = list(dataset["named_graphs"])  # type: ignore[arg-type]
 
+    await authorize_stored_query(
+        query, bound.sparql, conn, client, animus,
+        default_graph=graph, scope_graphs=dataset.get("named_graphs", ()),
+    )
     try:
         if kind == "update":
             await client.update(conn, bound.sparql)

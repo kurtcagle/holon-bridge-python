@@ -23,14 +23,21 @@ about the store (grants, delegations, roles), not about a session.
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
-from .acl import analyse_graph_refs, authorize_query, check_replace, check_write, is_admin
+from .acl import (
+    analyse_graph_refs,
+    authorize_query,
+    authorize_update,
+    check_replace,
+    check_write,
+    is_admin,
+)
 from .conn import Conn
 from .named_queries import NamedQuery, apply_query_params
 from .named_rules import NamedRule, RuleError, bind_rule
-from .params import ParameterError
+from .params import ParameterError, substitute_stand_ins
 from .sparql_kind import form
 
 QueryFn = Callable[[str], Awaitable[dict]]
@@ -91,9 +98,18 @@ async def authorize_firing(
 
 
 async def authorize_reads(
-    query_fn: QueryFn, conn: Conn, person: str | None, *, label: str, ident: str, sparql: str
+    query_fn: QueryFn,
+    conn: Conn,
+    person: str | None,
+    *,
+    label: str,
+    ident: str,
+    sparql: str,
+    default_graph: str | None = None,
+    scope_graphs: Iterable[str] = (),
 ) -> None:
-    """May this person read what ``sparql`` reads? Admins bypass."""
+    """May this person read what ``sparql`` reads? Admins bypass. ``default_graph`` and
+    ``scope_graphs`` are what it reads without naming it, as for :func:`acl.authorize_query`."""
     if person is None:
         raise TriggerDenied(401, "unresolved identity")
     if await is_admin(query_fn, conn.holons_graph, person=person):
@@ -116,6 +132,8 @@ async def authorize_reads(
         person=person,
         sparql_text=sparql,
         persona_of_graph=conn.persona_for_graph,
+        default_graph=default_graph,
+        scope_graphs=scope_graphs,
     )
     if not decision.allowed:
         raise TriggerDenied(
@@ -124,6 +142,47 @@ async def authorize_reads(
                 "error": f"{label}_not_readable",
                 "message": f"{label} {ident!r} reads something this caller may not read: "
                 f"{decision.reason}",
+            },
+            reason=decision.reason,
+        )
+
+
+def parameter_picks_graph(query: NamedQuery, sparql: str | None = None) -> bool:
+    """Whether the values ``query`` is run with decide which graphs it reaches. ``sparql`` is
+    the text of one run, with its values in; without it, the answer is for the definition.
+
+    Compared with the same text with stand-ins for the values, which is what a registration is
+    checked on. A text that cannot be read counts as yes."""
+    stand_ins = substitute_stand_ins(query.sparql, query.declared)
+    defined = analyse_graph_refs(stand_ins.sparql)
+    if defined is None or defined.dynamic or defined.all_refs & stand_ins.iris:
+        return True
+    return sparql is not None and analyse_graph_refs(sparql) != defined
+
+
+async def authorize_stored_update(
+    query_fn: QueryFn, conn: Conn, person: str | None, *, query: NamedQuery, sparql: str
+) -> None:
+    """May ``person`` run the stored update ``query``, bound as ``sparql``?
+
+    One whose graphs are all written in its definition was checked against whoever registered
+    it, so that people can be given an update without being given its graph: reaching it is
+    enough. Where a value picks the graph nobody was asked about that graph, so the person who
+    picks it must be able to write it, as in ``POST /sparql/update``."""
+    if person is None:
+        raise TriggerDenied(401, "unresolved identity")
+    if not parameter_picks_graph(query, sparql):
+        return
+    decision = await authorize_update(
+        query_fn, conn.holons_graph, person=person, sparql_text=sparql
+    )
+    if not decision.allowed:
+        raise TriggerDenied(
+            403,
+            {
+                "error": "update_not_allowed",
+                "message": f"named query {query.id!r} is run on a graph its parameters pick, "
+                f"and this caller may not write there: {decision.reason}",
             },
             reason=decision.reason,
         )

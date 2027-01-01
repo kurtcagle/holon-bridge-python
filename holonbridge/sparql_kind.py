@@ -44,7 +44,7 @@ def strip_comments(sparql: str) -> str:
             i = end
             continue
 
-        if ch == "<" and _is_iri_start(sparql, i):
+        if ch == "<" and is_iri_start(sparql, i):
             end = sparql.index(">", i)
             out.append(sparql[i : end + 1])
             i = end + 1
@@ -52,7 +52,7 @@ def strip_comments(sparql: str) -> str:
 
         for delimiter in _STRING_DELIMITERS:
             if sparql.startswith(delimiter, i):
-                end = _end_of_string(sparql, i + len(delimiter), delimiter)
+                end = end_of_string(sparql, i + len(delimiter), delimiter)
                 out.append(sparql[i:end])
                 i = end
                 break
@@ -63,7 +63,7 @@ def strip_comments(sparql: str) -> str:
     return "".join(out)
 
 
-def _is_iri_start(sparql: str, i: int) -> bool:
+def is_iri_start(sparql: str, i: int) -> bool:
     """Distinguish an IRI reference from a less-than operator."""
     j = i + 1
     while j < len(sparql):
@@ -76,7 +76,7 @@ def _is_iri_start(sparql: str, i: int) -> bool:
     return False
 
 
-def _end_of_string(sparql: str, i: int, delimiter: str) -> int:
+def end_of_string(sparql: str, i: int, delimiter: str) -> int:
     while i < len(sparql):
         if sparql[i] == "\\":
             i += 2
