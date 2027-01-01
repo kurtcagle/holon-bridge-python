@@ -1,87 +1,157 @@
 ---
 title: HolonBridge (Python)
-version: 0.1.0
-status: working core, not yet at parity with the Node bridge
---- 
+version: 3.0.0
+status: test reference implementation, in active development
+---
 
 # HolonBridge — Python
 
 A Python implementation of the HGA Server: the bridge between the Holon
 Graph Architecture pipeline and an Apache Jena Fuseki backend. FastAPI for
-the REST surface, `httpx` for the backend, `rdflib` where triples genuinely
-need to be handled in-process, and a stdio MCP layer on top.
+the REST surface, `httpx` for the backend, `rdflib` and `pyoxigraph` where
+triples genuinely need to be handled in-process, and an MCP layer on top,
+local (stdio) or remote.
 
-The architectural contract is unchanged from the Node bridge. External
-clients never reach Fuseki. The bridge owns authentication, the SHACL gate,
-graph-name resolution, and DataBook-level projection.
+The architectural contract is unchanged from the earlier Node bridge, which
+this one replaces. External clients never reach Fuseki. The bridge owns
+authentication, the SHACL gate, graph-name resolution, and DataBook-level
+projection.
 
 ```
-Claude Code (stdio) ──┐
-                      │   ┌──────────────────────┐        ┌──────────────┐
-Browser / artefact ───┼── │  holonbridge (:3031) │ ────── │ Fuseki :3030 │
-                      │   │  FastAPI + httpx     │        │ dataset /ds  │
-PowerShell / CLI ─────┘   └──────────────────────┘        └──────────────┘
-                                     ▲
-                          holonbridge_mcp (stdio) — 49 tools
+Claude Code / Desktop (stdio) ─┐
+claude.ai (/mcp, /sse) ────────┴─ holonbridge_mcp ─┐
+                                                   │   ┌──────────────────────┐        ┌──────────────┐
+Browser / artefact ────────────────────────────────┼── │  holonbridge (:3031) │ ────── │ Fuseki :3030 │
+PowerShell / CLI ──────────────────────────────────┘   │  FastAPI + httpx     │        │ dataset /ds  │
+                                                       └──────────────────────┘        └──────────────┘
 ```
+
+---
+
+## Status
+
+HolonBridge is a test reference implementation of the Holon Graph
+Architecture, not a commercial product. It is open source, under the
+[Apache License 2.0](LICENSE).
+
+- **What it suits:** trying the architecture, and running it for yourself or for
+  a small team whose members trust each other.
+- **What it isn't ready for:** production use with many users. Interfaces and
+  access rules still change, so read [What's New](docs/whats-new.databook.md)
+  before you update.
+- **How it is tested:** the suite runs on every pull request and every push to
+  `main`, on Ubuntu with Python 3.10, against a stand-in for Fuseki. Tests that
+  need a real Fuseki or Fluree server are skipped there. See [Tests](#tests).
+- **How to get it:** from this repository. There is no PyPI package, tagged
+  release or GitHub release yet.
 
 ---
 
 ## Scope
 
-This is the core, running and tested. It is not a line-for-line port of
-v2.10.0.
+This began as a port of v2.10.0 of the Node bridge and has gone well beyond it.
 
-| Ported | Not yet ported |
+| Area | What is here |
 |---|---|
-| Bearer auth, per-request `Conn`, `X-Dataset-Override` | Per-dataset ACLs |
-| GitHub OAuth + PKCE (remote MCP transport) | GitHub push / delete endpoints |
-| SPARQL select / construct / update, with endpoint guards | Federated network registry |
-| GSP push (merge and replace), get, drop, list with counts | Admin console, file-watching restart |
-| SHACL validation, including delta mode | Dataset admin — create, drop |
-| `get_holon` → DataBook, with `subPropertyOf*` role discovery | LLM proposer for `LLMInvocation` |
-| Named-query registry, dual `hb:` / `hquery:` vocabularies | |
-| Named rules — Append / Replace / Sync, `/graph-op` | |
-| Pipelines, ingest, and `hb:Message` status polling | |
-| Scheduler — gates, ODRL caps, provenance, quarantine | |
-| Projection hooks — watermarked deltas, pull and webhook | |
-| `LLMInvocation` proposer, delivery sweeper, recursion guards | |
-| Sequence minting with compare-and-set | |
-| DataBook parse and render | |
-| Dataset listing and switching — `/datasets`, `switch_dataset` | |
-| MCP stdio server, 49 tools | |
+| Access | Bearer, identity-bound and proxy tokens; GitHub OAuth + PKCE on the remote MCP transport; People, Roles, personas and per-graph grants; time-limited delegations; per-fluent grants; an audit log |
+| SPARQL and graphs | Select / construct / update with endpoint guards and graph-level access checks; GSP push (merge and replace), get, drop, list with counts; Turtle 1.2 and JSON-LD |
+| SHACL | A write gate with delta mode, on-demand validation, and stored validation reports |
+| Holons | `get_holon` → DataBook, with `subPropertyOf*` role discovery; `create_holon`; a [catalog](docs/architecture/holon-catalog-plan.databook.md) giving each holon its own graphs; [lifecycle](docs/architecture/holon-lifecycle.databook.md) and succession; [focus](docs/architecture/holon-focus.databook.md); portals between holons |
+| Fluents | Single and all-or-none updates, recorded in an events ledger; prior values |
+| DataBooks | Parse, render, and conversion to and from RDF, through the shared `databook` library |
+| Stored definitions | Named queries (`hb:` and `hquery:`), [named projections](docs/named-projection-architecture.databook.md), and named rules — Append / Replace / Sync / Supersede — with optional SHACL checks |
+| Pipelines and ingest | Manifests run in dependency order; ingest from a payload or a URL; `hb:Message` status polling; [packets that say how they want to be processed](docs/architecture/packet-ingestion.databook.md) |
+| Automation | A scheduler with gates, ODRL caps, provenance and quarantine; an `LLMInvocation` proposer; triggers; candidates held for review; an outbound gateway to agents |
+| Projection hooks | Watermarked deltas, pull and webhook, with a delivery sweeper |
+| Datasets | List, switch, create, claim, snapshot, restore, export, full-text index, Fuseki restart |
+| Working store | A private copy of graphs to edit, compare and push back |
+| MCP | 153 tools over stdio, `/mcp` and `/sse` |
 
-The omitted pieces are all additive: they are separate route modules over
-the same `Conn` and the same client, so they slot in without touching what
-is here.
+Not here:
+
+- **Dropping a dataset.** Left out on purpose: nothing in the bridge could undo it.
+- **From the Node bridge:** GitHub push and delete endpoints, the federated network
+  registry, the admin console, and the file-watching restart.
+
+Fuseki is the backend this README describes. The store client can also address
+a Fluree 4 server (`STORE_KIND=fluree`), but that support is partial: stored
+validation reports, for one, are Fuseki only.
 
 ---
 
 ## Install and run
 
+You need Python 3.10 or later, git, and an Apache Jena Fuseki that is already
+installed. Two scripts do the clone, the virtual environment, the install and a
+starter `.env` for you: `scripts/build-holonbridge-ubuntu.sh` (Ubuntu and Debian)
+and `scripts/build-holonbridge-windows.ps1`. The
+[setup guide](holon-bridge-python-setup.databook.md) explains them and the main
+settings, and `.env.example` describes the rest.
+
+By hand, on Linux or macOS:
+
+```bash
+git clone https://github.com/kurtcagle/holon-bridge-python.git
+cd holon-bridge-python
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -c constraints.txt -e ".[mcp,shacl,dev]"
+cp .env.example .env
+```
+
+On Windows, in PowerShell:
+
 ```powershell
-git clone <your-fork> holon-bridge-py
-cd holon-bridge-py
+git clone https://github.com/kurtcagle/holon-bridge-python.git
+cd holon-bridge-python
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[mcp,dev]"
+pip install -c constraints.txt -e ".[mcp,shacl,dev]"
+Copy-Item .env.example .env
+```
 
-Copy-Item .env.example .env    # then set BEARER_TOKEN — loaded automatically,
-                                # see "One shared .env" below
+Most routes need to know who is calling, so give yourself a token that is bound
+to your own login. Generate one, in hexadecimal because a token in
+`IDENTITY_TOKENS` may not contain `=`:
 
-# Fuseki, if it is not already up
-fuseki-server --update --loc C:\jena\data /ds
+```
+python -c "import secrets; print(secrets.token_hex(32))"
+```
 
+Then set these in `.env`, which both processes load by themselves (see "One
+shared `.env`" below). The second line lets the local MCP server act as you:
+
+```
+IDENTITY_TOKENS=<your-token>=<your-github-login>
+HOLONBRIDGE_MCP_TOKEN=<your-token>
+```
+
+Start Fuseki in a terminal of its own, if it is not already up:
+
+```
+fuseki-server --update --loc /path/to/data /ds
+```
+
+A new dataset has no People in it, so nobody can sign in yet. Make yourself its
+owner, once, and start the bridge:
+
+```
+holonbridge-bootstrap-admin --slug <short-name> --name "<Your Name>" --github-user <your-github-login>
 holonbridge                     # listening on 127.0.0.1:3031
 ```
 
-Generate a token:
+Smoke test, in bash:
 
-```powershell
-[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+```bash
+export HB=http://localhost:3031
+export HBTOK="<your-token>"
+
+curl -s "$HB/health"
+curl -s -H "Authorization: Bearer $HBTOK" "$HB/endpoint"
+curl -s -H "Authorization: Bearer $HBTOK" "$HB/graphs"
 ```
 
-Smoke test:
+or in PowerShell:
 
 ```powershell
 $env:HB = "http://localhost:3031"
@@ -93,22 +163,43 @@ Invoke-RestMethod "$env:HB/endpoint" -Headers $h
 Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 ```
 
+`/endpoint` answering 401 `no Person found` means that the bootstrap step has not
+run for this dataset, or that the login in `.env` is not the one it was given.
+
+With a shared `BEARER_TOKEN` instead, the caller also has to send an
+`x-holon-animus-id` header naming their login. "Credentials" below says how the
+kinds of token differ.
+
+To update a server, see [deploy/aws-update](deploy/aws-update/README.md).
+
 ---
 
 ## Endpoints
 
+A running bridge also lists every route, with its parameters, at `/docs`. Most routes need a
+bearer token and a caller who resolves to a Person in the dataset; a missing or unknown caller is
+a 401.
+
+### Connection and identity
+
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/health` | Liveness. No token required. |
-| `GET` | `/endpoint` | Active profile, dataset, resolved graph IRIs, backend reachability |
-| `GET` | `/endpoints` | All named profiles |
-| `POST` | `/endpoint` | Switch active profile |
+| `GET` | `/endpoint` | Active bank, dataset, resolved graph IRIs, backend reachability, your persona |
+| `GET` | `/endpoints` | All configured banks |
+| `POST` | `/endpoint` | Switch the active bank, for every caller |
 | `POST` | `/endpoints/reload` | Re-read `~/.holonbridge/config.json` |
-| `GET` | `/datasets` | Datasets the backend actually hosts, per Fuseki's own admin API |
-| `GET` | `/datasets/{name}` | Confirm one dataset exists; its graph-role IRIs |
 | `GET` | `/whoami` | The resolved Person, persona, and act_as state for the caller's credential |
 | `GET` | `/persona/list` | Personas in this dataset, and whether the caller holds a Home under each |
 | `POST` | `/persona/switch` | Set the caller's own active persona override (self-service) |
+| `GET` | `/focus` | Which avatar you read as, where it is and as of when |
+| `POST` | `/focus` | Save your focus for this dataset |
+| `GET` | `/focus/avatars` | Every avatar in the dataset; the default is flagged |
+
+### People and access
+
+| Method | Path | Purpose |
+|---|---|---|
 | `POST` | `/admin/person` | Create a Person, external identity, and optional Role |
 | `GET` | `/admin/persons` | Every Person, with identities, roles, status, write/replace grants |
 | `POST` | `/admin/role/grant` | Grant an existing Person a Role, standalone |
@@ -120,6 +211,17 @@ Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 | `POST` | `/admin/persona/assign` | Mint a Home for an existing Person under a Persona |
 | `POST` | `/admin/act-as` | Admin-only impersonation for exercising real grant checks |
 | `POST` | `/admin/cease-acting-as` | Clear an active act_as override |
+| `GET` | `/delegation` | Delegations you gave or received |
+| `POST` | `/delegation` | Share your own persona graphs with someone, for a limited time |
+| `POST` | `/delegation/revoke` | End a delegation; the delegator, the delegate or an admin may |
+| `GET` | `/fluent-grant` | Per-fluent write grants. Admin only, as are the next two |
+| `POST` | `/fluent-grant` | Let one Person write the fluents you name, and nothing else |
+| `POST` | `/fluent-grant/revoke` | End a per-fluent grant; the record is kept |
+
+### SPARQL, graphs and validation
+
+| Method | Path | Purpose |
+|---|---|---|
 | `POST` | `/sparql/select` | SELECT / ASK → SPARQL JSON |
 | `POST` | `/sparql/construct` | CONSTRUCT / DESCRIBE → Turtle, or JSON-LD with `format=json-ld` |
 | `POST` | `/sparql/update` | UPDATE against the update endpoint |
@@ -127,26 +229,93 @@ Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 | `GET` | `/graph?iri=` | Fetch a named graph as Turtle, or JSON-LD with `format=json-ld` |
 | `POST` | `/graph/push` | Ingest Turtle (or JSON-LD with `format=json-ld`); `mode=merge\|replace`; optional SHACL gate |
 | `DELETE` | `/graph?iri=` | Drop a named graph |
-| `GET` | `/holon?iri=` | Holon projected as a DataBook |
+| `POST` | `/graph-op` | CLEAR, DROP, CREATE, COPY, MOVE, ADD |
 | `POST` | `/validate` | SHACL report; `mode=auto\|full\|delta`. Needs read or write access to the graphs it names |
+| `POST` | `/validation-report` | Validate graphs as stored and keep the report in the holon's report graph |
+| `GET` | `/validation-report/location` | Where a holon's validation reports are stored |
+
+### Holons, fluents and portals
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/holon?iri=` | Holon projected as a DataBook |
+| `POST` | `/holon` | Create a holon from a DataBook, or merge into one |
+| `GET` | `/holon/lifecycle?iri=` | Current state: Active, Inactive or Tombstoned |
+| `POST` | `/holon/lifecycle` | Change that state; an inactive holon's fluents cannot change |
+| `POST` | `/holon/succeed` | Close a holon and open a successor that carries its final state forward |
+| `POST` | `/message/create` | Submit AssertionEvents, as a DataBook, to the events graph |
+| `POST` | `/fluent/update` | Change a fluent's value, recorded in the events ledger |
+| `POST` | `/fluent/update-many` | Several fluent changes as one transaction: all or none |
+| `GET` | `/fluent/{id}/prior` | The value a fluent held before its current one |
+| `GET` | `/portals`, `/portal/{id}` | Registered portals between holons |
+| `POST` | `/portal` | Register a portal |
+| `POST` | `/portal/{id}/status` | Change a portal's status |
+| `DELETE` | `/portal/{id}` | Remove a portal; needs replace on the registry |
+| `POST` | `/portal/{id}/traverse` | Cross a portal, if its lock lets you |
+| `GET` | `/catalog/holons` | Every catalogued holon in the dataset |
+| `GET` | `/catalog/holon/{holon}` | One catalogued holon, by IRI or slug, with its graphs and references |
+| `POST` | `/catalog/holon` | Catalogue a new holon. Admin only, as is every catalog change |
+| `POST` | `/catalog/adopt` | Catalogue a holon over graphs the dataset already has |
+| `POST` | `/catalog/holon/{holon}/extract` | Move subjects out of a holon into a new, subordinate one |
+| `POST` | `/catalog/holon/{holon}/read-access` | Restrict or reopen reads of a holon's graphs |
+| `POST` | `/catalog/holon/{holon}/graph` | Declare one more graph for a role |
+| `POST` | `/catalog/graph/retire` | Take a graph out of use; its data stays |
+| `POST` | `/catalog/holon/{holon}/reference` | Let a holon see a graph it does not own |
+| `DELETE` | `/catalog/holon/{holon}/reference` | Remove one such reference |
+| `POST` | `/sequence/mint` | Mint the next identifier |
+| `GET` | `/sequence/{name}` | Current counter value without advancing |
+
+### DataBooks and media
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/databook/to-rdf` | Describe a whole DataBook as RDF, prose and blocks in order |
+| `POST` | `/databook/from-rdf` | Render the DataBook such a description stands for |
+| `POST` | `/databook/store` | Write a DataBook into a graph of its own, replacing the last version |
+| `GET` | `/databook/render` | Read a stored DataBook back as Markdown |
+| `GET` | `/databook/sequence` | Its segments, in order |
+| `POST` | `/media/fetch` | Fetch an image, audio or video file as base64, under the `/ingest` URL policy |
+
+### Named queries, projections and rules
+
+| Method | Path | Purpose |
+|---|---|---|
 | `GET` | `/named-queries` | Registered queries, `?vocabulary=hb\|hquery`, `?filter=` |
 | `GET` | `/named-query/{id}` | Full definition including the SPARQL body |
+| `GET` | `/named-query/{id}/schema` | SHACL shape of the query's parameters |
+| `POST` | `/named-query` | Register or overwrite a query, in the `hb:` vocabulary |
+| `DELETE` | `/named-query/{id}` | Remove a query; needs replace on the registry |
 | `POST` | `/named-query/{id}/run` | Bind parameters and execute; `dry_run` returns the bound query |
 | `POST` | `/named-queries/reload` | Discard the cached registry |
+| `GET` | `/named-projections`, `/named-projection/{id}` | Registered projections: a named query paired with a prompt template |
+| `POST` | `/named-projection` | Register or overwrite a projection |
+| `DELETE` | `/named-projection/{id}` | Remove a projection; needs replace on the registry |
+| `POST` | `/named-projection/{id}/run` | Run its query and return the results with the prompt |
+| `POST` | `/named-projections/reload` | Discard the cached registry |
 | `GET` | `/named-rules` | Registered rules, `?rule_status=` |
 | `GET` | `/named-rule/{id}` | Full definition including the CONSTRUCT body |
 | `POST` | `/named-rule/{id}/run` | Materialise; `write_mode` override, `dry_run`. A rule with `hb:validateWith` is checked first: 422 on a violation |
 | `POST` | `/named-rules/run` | Fire every active rule once, in order |
 | `POST` | `/named-rules/reload` | Discard the cached registry |
-| `POST` | `/graph-op` | CLEAR, DROP, CREATE, COPY, MOVE, ADD |
+
+### Pipelines and ingest
+
+| Method | Path | Purpose |
+|---|---|---|
 | `GET` | `/pipelines` | Registered manifests |
 | `GET` | `/pipeline/{id}` | Manifest nodes, resolved run order, warnings |
 | `POST` | `/pipeline` | Register a manifest into its own graph |
 | `DELETE` | `/pipeline/{id}` | Drop a manifest and its index entry |
 | `POST` | `/pipeline-run` | Run in dependency order; `wait` for inline |
+| `POST` | `/pipeline/{id}/propose-candidate` | Hand back Turtle made outside the bridge, for review |
 | `POST` | `/ingest` | Land a payload, then optionally run a pipeline |
 | `GET` | `/message/{id}` | Status of an asynchronous run |
 | `GET` | `/messages` | Recent runs |
+
+### Scheduler
+
+| Method | Path | Purpose |
+|---|---|---|
 | `GET` | `/scheduler/status` | Running state, counts, in-flight tasks |
 | `GET` | `/scheduler/tasks` | Scheduled tasks, `?task_status=` |
 | `GET` | `/scheduler/task/{id}` | Full task definition |
@@ -157,6 +326,11 @@ Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 | `GET` | `/scheduler/quarantine` | Proposals held back by validation |
 | `POST` | `/scheduler/reload` | Re-read tasks and personas |
 | `POST` | `/scheduler/tick` | Run one pass immediately |
+
+### Triggers and candidates
+
+| Method | Path | Purpose |
+|---|---|---|
 | `GET` | `/named-triggers` | Registered triggers, `?trigger_status=` |
 | `GET` | `/named-trigger/{id}` | One trigger |
 | `POST` | `/named-trigger` | Register or overwrite a trigger (checked as below) |
@@ -164,6 +338,13 @@ Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 | `DELETE` | `/named-trigger/{id}` | Remove a trigger; needs replace on the registry |
 | `POST` | `/named-trigger/{id}/evaluate` | Evaluate this one trigger now |
 | `POST` | `/named-triggers/reload` | Re-read the trigger registry |
+| `GET` | `/candidates`, `/candidate/{id}` | Proposals waiting for a person |
+| `POST` | `/candidate/{id}/approve` · `/reject` | Merge a proposal into its graph / refuse it |
+
+### Agent calls
+
+| Method | Path | Purpose |
+|---|---|---|
 | `GET` | `/agent-endpoints`, `/agent-endpoint/{id}` | Registered agent endpoints (credential *references* only) |
 | `POST` | `/agent-endpoint` | Register or overwrite an endpoint; needs write on the agents graph |
 | `POST` | `/agent-endpoint/{id}/status` | Active / Suspended / Deprecated (Active re-checks egress and credentials) |
@@ -173,6 +354,11 @@ Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 | `GET` | `/agent-calls`, `/agent-call/{id}` | The ledger; the detail shows the request body |
 | `POST` | `/agent-call/{id}/approve` · `/reject` · `/retry` | Send the stored body once / refuse it / resend a failed one |
 | `POST` | `/agent-calls/dispatch` | Send calls a policy approved (the `agent-dispatch` job does this on a timer) |
+
+### Projection hooks
+
+| Method | Path | Purpose |
+|---|---|---|
 | `GET` | `/projection/hooks` | Registered hooks, with problems flagged |
 | `GET` | `/projection/hook/{id}` | Hook detail and watermark size |
 | `POST` | `/projection/hook` | Register a hook |
@@ -185,8 +371,36 @@ Invoke-RestMethod "$env:HB/graphs"   -Headers $h | Select-Object -Expand graphs
 | `POST` | `/projection/delivery/{id}/ack` | Applied — advance the watermark |
 | `POST` | `/projection/delivery/{id}/reject` | Not applied — keep the watermark |
 | `POST` | `/projection/sweep` | Reclaim deliveries never acknowledged |
-| `POST` | `/sequence/mint` | Mint the next identifier |
-| `GET` | `/sequence/{name}` | Current counter value without advancing |
+
+### Datasets, backups and the audit log
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/datasets` | Datasets the backend actually hosts, per Fuseki's own admin API |
+| `GET` | `/datasets/{name}` | Confirm one dataset exists; its graph-role IRIs |
+| `POST` | `/datasets` | Create an empty dataset. There is no route to drop one |
+| `POST` | `/datasets/{name}/text-index` | Preview or add a full-text (Lucene) index; takes effect when Fuseki restarts |
+| `POST` | `/admin/dataset/initialise` | Become the owner of a dataset that has none |
+| `POST` | `/admin/dataset/shapes` | Put the bundled shapes into an empty shapes graph |
+| `POST` | `/admin/dataset/snapshot` | Save the active dataset to files on the bridge's host |
+| `GET` | `/admin/dataset/snapshots` | List its snapshots, newest first |
+| `POST` | `/admin/dataset/pin-default` | Keep one snapshot as the default backup, outside rotation |
+| `POST` | `/admin/dataset/restore` | Put a snapshot back into an empty dataset |
+| `POST` | `/admin/dataset/export` | Write the dataset as one zipped TriG file |
+| `GET` | `/admin/dataset/exports` | List its exports |
+| `POST` | `/admin/dataset/export/{id}/link` | Make a fresh, expiring download link |
+| `GET` | `/admin/dataset/export/{dataset}/{id}/download` | Download an export on such a link |
+| `GET` | `/admin/backend/status` | Datasets and their kinds, running Fuseki tasks, last restart |
+| `POST` | `/admin/backend/restart` | Preview a Fuseki restart, or do it with `commit` and rebuild in-memory datasets |
+| `GET` | `/audit` | The audit log, newest first. Admin only, as are the routes below |
+| `GET` | `/audit/level` | The audit level in force, and what set it |
+| `POST` | `/audit/level` | Set the level to `mutations`, `standard` or `default` |
+| `POST` | `/audit/suspend` · `/resume` | Lower auditing for a limited time, with a reason / end that early |
+
+### Working store
+
+| Method | Path | Purpose |
+|---|---|---|
 | `GET` | `/working` | What your working store holds, and usage counts |
 | `POST` | `/working/check-out` | Copy a graph in, or refresh a copy |
 | `POST` | `/working/query` · `/update` | SPARQL on the store; changes nothing in Fuseki |
@@ -281,7 +495,7 @@ have not been run against a live Fuseki.
 
 ### One `Conn` per request
 
-`holonbridge/conn.py` resolves the profile, the dataset, and the override in
+`holonbridge/conn.py` resolves the bank, the dataset, and the override in
 one place; `require_conn` is the only way a handler obtains it. A route that
 forgets the override cannot exist, because a route that forgets the
 dependency has no connection at all.
@@ -292,41 +506,42 @@ process-global state must check `conn.overridden` first.
 
 ### Graph naming lives in one function
 
-`conn.graph(role)` returns `urn:{dataset}:{role}` for the eight known roles.
+`conn.graph(role)` returns `urn:{dataset}:{role}` for each known role
+(`GRAPH_ROLES` in `holonbridge/conn.py`), or `urn:{bank}:{dataset}:{role}` for a
+dataset its bank lists in `bankScopedDatasets`. A catalogued holon's own graphs
+are named from the holon instead: `{holon IRI}:g:{role}:{n}`.
+
 This is the convention that `urn:data:*` datasets break, and breaking it is
 what makes the SHACL gate unarmable — a shapes graph the resolver cannot
 find is an empty shapes graph, and an empty shapes graph either rejects
 everything or validates nothing. Unknown roles raise rather than silently
 producing an IRI nobody has ever written to.
 
-### Dataset listing is separate from the configured profiles
+### Dataset listing is separate from the configured banks
 
-`/endpoints` (and `list_endpoints` in MCP) reports the bridge's own
-configured profiles — an *intention*: "connect to this server, use this
+`/endpoints` (and `list_banks` in MCP) reports the bridge's own
+configured banks — an *intention*: "connect to this server, use this
 dataset." `/datasets` (`list_datasets`) asks Fuseki's `/$/datasets` admin API
 what it actually hosts — the *observation*. The two disagreeing is normal
-and worth being able to see: a profile naming a dataset that was renamed or
+and worth being able to see: a bank naming a dataset that was renamed or
 never created looks identical to a working one until something reads from
 it and comes back empty, which is exactly the failure `GET /datasets/{name}`
 exists to catch before it happens — `switch_dataset` calls it first, so a
 typo returns what's actually available rather than silently pointing every
 subsequent call at an empty dataset.
 
-`switch_dataset` sets `X-Dataset-Override` on the MCP layer for the rest of
-the process, rather than taking a `dataset` argument on all forty-nine
-tools. Switching is a session gesture — "I'm working on `bridgerton` now" —
-not something to repeat on every call. The cost is that it is genuinely
-global: a second client against the same MCP process sees the switch too.
-Fine for one operator on one tunnel, wrong for shared hosting.
+`switch_dataset` sets `X-Dataset-Override` on the caller's later MCP calls,
+rather than taking a `dataset` argument on every tool. Switching is a session
+gesture — "I'm working on `bridgerton` now" — not something to repeat on every
+call. The choice belongs to the signed-in login, not to the process: two people
+on one remote MCP server do not see each other's switch. It is saved to disk, so
+it survives a restart, unless `HOLONBRIDGE_DATASET` is set, which wins at every
+start. Callers with no login of their own (stdio, or the static
+`MCP_INBOUND_TOKEN`) share one choice. `switch_bank` works the same way.
 
-Listing only. Creating and dropping a dataset are deliberately not exposed:
-those are destructive server-level operations, and the bridge still holds
-one credential shared by every caller, so "who asked for this" has no
-answer yet. The GitHub OAuth layer now carries an authenticated `sub` on
-every request — an allowlisted login, not just a valid token — but nothing
-downstream of the gate consumes it. A `DROP` behind a shared secret with no
-caller identity attached is not something to add casually; this waits on
-that identity actually reaching the route layer.
+Creating a dataset is a separate route with its own gate (see "Creating a
+dataset" below). Dropping one is deliberately not exposed: it is the destructive
+half, and nothing in the bridge can undo it.
 
 ### User administration -- grant, revoke, deactivate
 
@@ -335,8 +550,8 @@ external identity (`resolve_person`, driving `require_animus`); a Person
 holds zero or more Roles; a Role grants ReadGrant/InvokeGrant scoped to a
 Persona or a named query/rule; write and replace access are never
 role-based -- only an explicit `holon:grantsWrite`/`holon:grantsReplace`
-naming that exact (person, target) pair allows them; and a narrowly-held
-admin Role bypasses every check unconditionally, as a break-glass
+naming that exact (person, target) pair allows them, apart from the
+narrower grants at the end of this section; and a narrowly-held admin Role bypasses every check unconditionally, as a break-glass
 capability rather than a role competing for access the ordinary way.
 
 Through 2026-09-01 the only way to *create* any of this was
@@ -432,6 +647,17 @@ so every Person created before this shipped, and every dataset that
 never adopts deactivation at all, stays conformant with no backfill
 needed.
 
+**Three narrower ways to share access** have been added since:
+
+- **A delegation** (`POST /delegation`) is self-service: a Person shares the
+  graphs they hold under a persona with someone they choose, to read or to write,
+  for 7 days by default and 90 at most. It never covers replace.
+- **A holon-level grant** is `holon:grantsWrite` on a catalogued holon, and covers
+  the graphs that holon owns. `holon:grantsRead` does the same for a holon whose
+  reads an administrator has restricted.
+- **A fluent grant** (`POST /fluent-grant`) lets one Person write the fluents it
+  names, through the fluent routes only.
+
 ### Delta-mode SHACL
 
 Full validation of a merged graph makes every write answerable for the whole
@@ -466,8 +692,9 @@ a `GRAPH` inside any `sh:select` or `sh:ask` is refused outright, with the
 offending shape named, on every gated path: `push_turtle`, `/validate`,
 pipeline and scheduler validation, and fluent transitions. The check is a
 keyword scan, so it also fires on a deactivated shape, or one that only
-mentions `GRAPH` in a comment. See
-[#2](https://github.com/kurtcagle/holon-bridge-python/issues/2).
+mentions `GRAPH` in a comment.
+[#60](https://github.com/kurtcagle/holon-bridge-python/issues/60) tracks
+enforcing constraints that do span graphs.
 
 **Three bugs found live against real shapes, none reachable from the unit
 suite, all fixed.** Worth stating plainly rather than folding quietly into
@@ -600,6 +827,9 @@ A rule is a stored CONSTRUCT plus a target graph and a write mode.
 - **Sync** reconciles: insert what is newly derived, remove what the rule used
   to derive and no longer does, leave everything else alone. This is the mode
   that makes a rule safely re-runnable.
+- **Supersede** never deletes. A new value is added, and the one it replaces is
+  marked as superseded with an RDF 1.2 triple term. It is for data where the
+  history is the point.
 
 Sync deletes before it inserts, and both halves are `FILTER NOT EXISTS`
 against the other graph, so a triple that is still derived is never removed
@@ -713,6 +943,11 @@ rather than at first run.
 execute a named rule, `shacl` stages validate. `llm`, `human`, `external`,
 `composite`, and `xslt` stages are recorded as `Deferred` with a reason. A
 stage marked Completed because nothing happened would be worse than useless.
+Two kinds have moved on since: an `agent` stage places a call (see "Agent
+endpoints"), and an `external` stage that names a projection hook runs it. An
+`llm` stage with a prompt is still `Deferred`, but its record holds the finished
+prompt, and the answer comes back through
+`/pipeline/{id}/propose-candidate` for a person to approve.
 Where a stage and its rule disagree about the target graph, the manifest wins:
 the stage says where output belongs *in this pipeline*, which may differ from
 the rule's standalone default.
@@ -814,36 +1049,34 @@ hours, so a recent window returns nothing while a distant one works. The
 bridge refuses the value rather than returning a misleading empty list.
 
 **Live findings, not yet fixed.** Reading real provenance on a running
-scheduler — rather than exercising it with test doubles — surfaced three
-issues, none visible from the unit suite:
+scheduler in August 2026 — rather than exercising it with test doubles — surfaced
+three issues, none visible from the unit suite. No later change to the scheduler
+addresses them:
 
-- Every quarantined `LLMInvocation` firing traced back to the proposal being
-  *truncated mid-statement*, not to malformed RDF from the persona. The
-  quarantine design is what made this diagnosable at all — the raw text is
-  kept rather than discarded on parse failure — but the reported error
-  (a Turtle syntax error) pointed at the wrong culprit entirely.
-  [issue #2](https://github.com/kurtcagle/jena-bridge-python/issues/2).
-- A task whose preconditions can never be met — a scheduled invocation
-  asking for a session summary with no session to summarise — has no way to
-  abstain. It can only quarantine or, once #2 is fixed, start committing
-  placeholder writes. There's no first-class "nothing to do here" outcome.
-  [issue #3](https://github.com/kurtcagle/jena-bridge-python/issues/3).
-- Provenance records arrive in pairs roughly 0.4s apart on every firing,
-  `lastFired` is never populated, and `triggerType` reports raw blank-node
-  labels (`b0`..`b6`) instead of a resolved trigger type. The duplicate
-  records matter beyond cosmetics: the ODRL daily cap is counted from
-  provenance, so if one firing genuinely writes two records, every capped
-  task is consuming its allowance twice as fast as configured.
-  [issue #4](https://github.com/kurtcagle/jena-bridge-python/issues/4).
+- **Truncated proposals.** Every quarantined `LLMInvocation` firing traced back to
+  the proposal being *truncated mid-statement*, not to malformed RDF from the
+  persona. The quarantine design is what made this diagnosable at all — the raw
+  text is kept rather than discarded on parse failure — but the reported error (a
+  Turtle syntax error) points at the wrong culprit entirely.
+- **No way to abstain.** A task whose preconditions can never be met — a scheduled
+  invocation asking for a session summary with no session to summarise — can only
+  quarantine or, once truncation is fixed, start committing placeholder writes.
+  There's no first-class "nothing to do here" outcome.
+- **Doubled provenance.** Records arrived in pairs roughly 0.4s apart on every
+  firing, `lastFired` was never populated, and `triggerType` reported raw
+  blank-node labels (`b0`..`b6`) instead of a resolved trigger type. The duplicate
+  records matter beyond cosmetics: the ODRL daily cap is counted from provenance,
+  so if one firing genuinely writes two records, every capped task is consuming
+  its allowance twice as fast as configured.
 
 ### Projection hooks — proposed, not ported
 
-Everything above this section is a port. This is not: the Node bridge has
+Much of the bridge began as a port. This did not: the Node bridge had
 `HB_PROJECTION_HOOK_ARCH` logged as a design, not built. So the shape here is
-a proposal against your stated constraints — graph authoritative, targets
+a proposal against a few stated constraints — graph authoritative, targets
 subscribe, each configured separately, invoked through an output trigger
-rather than built in natively — and the design decisions below are yours to
-overrule. The `proj:` namespace in particular is my invention.
+rather than built in natively — and the design decisions below can still
+change, the `proj:` namespace in particular.
 
 **The bridge never learns SQL.** A hook declares a scope (a CONSTRUCT, or a
 registered named query), a target string it treats as opaque, and how the
@@ -1206,8 +1439,8 @@ task on a fast tick accumulates overlapping firings.
 **Depth.** A firing reached from inside another firing carries a depth, and
 past `SCHEDULER_MAX_FIRING_DEPTH` it is refused and recorded. Nothing in the
 current action set nests, so this is installed ahead of the feature that needs
-it rather than after the incident — it is the stated precondition for
-`StateTrigger` and subscriptions.
+it rather than after the incident. State triggers have shipped since without
+needing it, because a firing's own writes do not fire them; subscriptions would.
 
 **Per pass.** Within one tick a task fires at most once at top level and cannot
 be reached again through another task's action. This is the one the in-flight
@@ -1393,7 +1626,7 @@ no way to drop a dataset, so removing one stays a deliberate step in Fuseki.
   wrote it, and the response says `restartRequired: true`. **Restart Fuseki**
   and the endpoint exists. The restart cannot be avoided (Fuseki reads service
   configuration only at startup), so when creating several datasets, create them
-  all and restart once. The response's `shaclEnabled` is read back from
+  all and restart once (`restart_fuseki` can do it, see below). The response's `shaclEnabled` is read back from
   Fuseki, so it stays `false` until then. Without `FUSEKI_CONFIG_DIR` the
   dataset is still created, and `shaclConfigError` says why it has no endpoint.
   The bundled shapes are seeded at once, so they are in place when it does.
@@ -1459,6 +1692,13 @@ no way to drop a dataset, so removing one stays a deliberate step in Fuseki.
   Without a key the file is still written and stays on the host. Not built yet: restoring
   from an export (use a snapshot for that), a scheduled export, and pushing the file off
   the host on its own.
+- **Restarting Fuseki from the bridge.** `POST /admin/backend/restart` (MCP
+  `restart_fuseki`) returns a plan by default and restarts only with `commit: true`.
+  It refuses while an in-memory dataset holds data with no snapshot or pinned backup
+  to rebuild it from, unless you accept the loss, and it rebuilds the others afterwards. `POST
+  /admin/dataset/pin-default` (`pin_default_backup`) keeps one snapshot out of the
+  rotation for that purpose. The gate is `FUSEKI_RESTARTERS`, and the host needs the
+  helper in [deploy/fuseki-restart](deploy/fuseki-restart/README.md).
 - Gate: `DATASET_CREATORS`, a comma-separated list, empty by default (which
   turns creation off). Same standard as claiming — an identity token, or a
   proxy asserting an identity, that is on the list; never the legacy token or an
@@ -1531,23 +1771,31 @@ A query that is already running cannot be cancelled, so past `REQUEST_TIMEOUT` t
 there is one authorisation path and one validation path rather than two that
 drift.
 
-Forty-nine tools, in nine groups: endpoints and profiles; raw SPARQL;
-graphs, push, and validation; datasets; the named-query registry; the
-named-rule registry with `graph_op`; pipelines, ingest, and messages; the
-scheduler; and projection hooks. `get_holon` and `mint_sequence_id` sit
-alongside.
+It has 153 tools, grouped by file in `holonbridge_mcp/tools/`:
+
+- **Session and identity:** banks, datasets, identity, delegation, focus
+- **Data:** SPARQL, graphs and holons, SHACL, fluents, events, the holon catalog,
+  lifecycle, portals, DataBooks, media, sequences, the working store
+- **Stored definitions:** named queries, named projections, named rules,
+  pipelines and ingest
+- **Automation:** the scheduler, triggers, candidates, agent calls, projection hooks
+- **Operations:** the audit log, and the Fuseki restart
+- **Natural language:** `nl_query`
 
 The scheduler tools always target the admin dataset, whatever dataset the
 session is otherwise using.
+
+For Claude Desktop or Claude Code (on Linux and macOS the command is
+`/path/to/holon-bridge-python/.venv/bin/python`):
 
 ```json
 {
   "mcpServers": {
     "holonbridge-py": {
-      "command": "C:\\path\\to\\holon-bridge-py\\.venv\\Scripts\\python.exe",
+      "command": "C:\\path\\to\\holon-bridge-python\\.venv\\Scripts\\python.exe",
       "args": ["-m", "holonbridge_mcp.server"],
       "env": {
-        "HOLONBRIDGE_ENV_FILE": "C:\\path\\to\\holon-bridge-py\\.env"
+        "HOLONBRIDGE_ENV_FILE": "C:\\path\\to\\holon-bridge-python\\.env"
       }
     }
   }
@@ -1557,14 +1805,14 @@ session is otherwise using.
 Claude Desktop does not launch from the project directory, so the implicit
 `.env`-in-CWD discovery that works from a shell doesn't apply here —
 `HOLONBRIDGE_ENV_FILE` is the one line that points it at the same shared
-file `holonbridge` itself uses, instead of duplicating `BEARER_TOKEN`,
+file `holonbridge` itself uses, instead of duplicating the token,
 `HOLONBRIDGE_URL`, and everything else into this block by hand. The older
 shape still works if you'd rather keep this config self-contained:
 
 ```json
       "env": {
         "HOLONBRIDGE_URL": "http://localhost:3031",
-        "BEARER_TOKEN": "<your-token>",
+        "HOLONBRIDGE_MCP_TOKEN": "<your-token>",
         "HOLONBRIDGE_DATASET": "bridgerton",
         "ANTHROPIC_API_KEY": "sk-ant-..."
       }
@@ -1577,22 +1825,39 @@ launcher's own `env` is real environment, and real environment always beats
 `HOLONBRIDGE_DATASET` sets `X-Dataset-Override` on every call, so a second
 MCP entry pointed at a different dataset needs no second bridge process.
 
+**Over stdio, the token is what says who you are.** The process has no sign-in, so
+it sends no identity of its own. Use a token listed in `IDENTITY_TOKENS`, as in
+"Install and run". With a plain `BEARER_TOKEN`, the tools whose routes need a
+known caller answer 401.
+
 ### Remote transport, for claude.ai
 
 stdio only works where the client can launch a child process — Claude Desktop
 and Claude Code. claude.ai connects from Anthropic's servers, not from your
 machine, so it needs a URL:
 
-```powershell
-$env:MCP_INBOUND_TOKEN = [Convert]::ToBase64String(
-  [Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-
-python -m holonbridge_mcp --transport sse --port 3032
+```bash
+python -m holonbridge_mcp --transport both --port 3032
 ngrok http --url=your-subdomain.ngrok.io 3032
 ```
 
-Then add the ngrok URL plus `/sse` as a custom connector, with the token as an
-`Authorization: Bearer` request header.
+| `--transport` | Serves |
+|---|---|
+| `http` (or `streamable-http`) | Streamable HTTP at `/mcp` |
+| `sse` | The older HTTP+SSE transport at `/sse`, deprecated in the MCP spec |
+| `both` | Both, so that connectors can move to `/mcp` one at a time |
+
+Then add the ngrok URL plus `/mcp` as a custom connector. How it signs in depends
+on which credential you configure:
+
+- **GitHub OAuth** (next section) tells callers apart, which most routes need.
+- **`MCP_INBOUND_TOKEN`**, a shared secret of at least 24 characters, sent as an
+  `Authorization: Bearer` request header. It names nobody, so everyone who holds it
+  acts as whoever the MCP's own bridge token is bound to, if it is bound to anyone.
+
+`/mcp` runs stateless, so each request carries its own identity. The checks of the
+transports on Linux, two people signed in at once included, are still to be
+recorded in [#50](https://github.com/kurtcagle/holon-bridge-python/issues/50).
 
 **The remote transport refuses to start with no credential configured,** and
 that is the point. stdio needs no authentication because only the process that
@@ -1626,7 +1891,7 @@ Three ports now, and only one of them should ever be public:
 |---|---|---|
 | 3030 | Fuseki | never |
 | 3031 | HolonBridge REST | only if you want direct HTTP clients |
-| 3032 | MCP remote transport | via ngrok, for claude.ai |
+| 3032 | MCP remote transport | via a tunnel or proxy, for claude.ai |
 
 ### GitHub OAuth, as a second credential kind
 
@@ -1643,10 +1908,14 @@ $env:GITHUB_OAUTH_CLIENT_SECRET = "<from the same App>"
 $env:MCP_PUBLIC_URL             = "https://your-subdomain.ngrok.io"
 $env:MCP_JWT_SECRET             = [Convert]::ToBase64String(
   [Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-$env:MCP_ALLOWED_GITHUB_LOGINS  = "kurtcagle"
+$env:MCP_ALLOWED_GITHUB_LOGINS  = "<your-github-login>"
 
-python -m holonbridge_mcp --transport sse --port 3032
+python -m holonbridge_mcp --transport both --port 3032
 ```
+
+The MCP server also needs a bridge token listed in `PROXY_TOKENS`, set as its own
+`HOLONBRIDGE_MCP_TOKEN`: only a proxy token, or the shared `BEARER_TOKEN`, may
+pass on who the caller is.
 
 Register the OAuth App at github.com/settings/developers first — Homepage
 URL is whatever you like, **Authorization callback URL must be
@@ -1664,9 +1933,7 @@ implementation spent most of its debugging time (dynamic client registration
 arriving unhandled, `code` vs `access_token` confusion in the redirect,
 well-known routes landing behind the auth gate) — this port implements the
 full shape from the start rather than the "static token dispenser that
-speaks OAuth's vocabulary" the Node side started from, though live
-connector-flow debugging against claude.ai's exact client behaviour is still
-likely, the same way it was there.
+speaks OAuth's vocabulary" the Node side started from.
 
 **Scope is identity-only.** `read:user` is all that is requested, and
 GitHub's own access token is discarded the moment `login` has been read — it
@@ -1740,23 +2007,25 @@ query alongside the results for inspection.
 
 ---
 
-## Profiles
+## Banks
 
-`~/.holonbridge/config.json`, or set `HOLONBRIDGE_CONFIG`. See
-`examples/config.json`. A `local` profile is always synthesised from the
+A bank is a named connection to a backend: a server, a default dataset and
+optional credentials. (It used to be called a profile.) Banks live in
+`~/.holonbridge/config.json`, or wherever `HOLONBRIDGE_CONFIG` points. See
+`examples/config.json`. A `local` bank is always synthesised from the
 environment, so the bridge starts cleanly with no config file present.
 
 ---
 
 ## Tests
 
-```powershell
+```
 python -m pytest -q
 ```
 
-The backend is stubbed at the `FusekiClient` boundary, so the suite exercises
-auth, override handling, endpoint guards, the delta gate, holon projection,
-registry loading, both binding strategies, all three rule write modes,
+By default the backend is stubbed at the `FusekiClient` boundary, so the suite
+exercises auth, override handling, endpoint guards, the delta gate, holon projection,
+registry loading, both binding strategies, all four rule write modes,
 topological ordering, ingest, message persistence, every scheduler gate, and
 the projection watermark — without a live Fuseki. The GitHub OAuth layer adds
 its own suite on top, with GitHub's two endpoints monkeypatched at the only
@@ -1773,60 +2042,52 @@ emptying. The write-mode-aware SHACL fix has structural tests asserting
 *which graph gets copied*, since in a stubbed world the replace-as-merge bug
 has no behavioural signature — the stub replays scripted reports rather
 than running SHACL, so only the `COPY` call itself distinguishes correct
-from incorrect. Two hundred and sixty tests total, no network — though it's
-worth being direct about what that number does and doesn't mean: none of
-the SHACL bugs above, nor the four issues in the scheduler notes, were ever
-caught by this suite. Every one of them surfaced from running the bridge
-against real data.
+from incorrect.
+
+The run on `main` at `d6003bf` (January 1, 2027) gave 3,319 passed and 397
+skipped. It's worth being direct about what that number does and doesn't mean:
+none of the SHACL bugs above, nor the scheduler findings, were caught by the stubbed tests.
+Every one of them surfaced from running the bridge against real data.
+
+That is why some tests now run against a real store. They are among the skipped
+ones unless you point them at one:
+
+| Variable | Runs |
+|---|---|
+| `HOLONBRIDGE_TEST_FUSEKI_HOME`, or `HOLONBRIDGE_TEST_JENA_URL` | the Jena tests (`tests/jena_support.py`) |
+| `HOLONBRIDGE_TEST_FUSEKI_URL` | the as-of reads (`tests/test_get_holon_asof_live.py`) |
+| `HOLONBRIDGE_TEST_FLUREE_BIN` | the Fluree tests (`tests/fluree_support.py`) |
 
 ---
 
 ## Known issues
 
-Originally four, all filed with full repro detail; **#1 is now fixed** (see
-below). Linked inline above at the point each is most relevant; consolidated
-here for anyone doing a fast pass over what's currently open rather than
-reading the design notes end to end.
+The [issue tracker](https://github.com/kurtcagle/holon-bridge-python/issues) is
+the current list. As of January 1, 2027:
 
-| # | What | Severity |
-|---|---|---|
-| ~~1~~ | Named rule `write_mode=Replace` could silently drop a triple while reporting success | **Fixed** — [#12](https://github.com/kurtcagle/holon-bridge-python/pull/12) (instrumentation) + [#14](https://github.com/kurtcagle/holon-bridge-python/pull/14) (COPY atomicity restored: the split DROP/ADD, run as two HTTP requests, interleaved under concurrent `Replace`; recombined into one SPARQL transaction) |
-| [2](https://github.com/kurtcagle/jena-bridge-python/issues/2) | Scheduler LLM proposals truncate mid-statement, quarantining as a misleading Turtle syntax error | Medium — misdiagnosable, not data-lossy |
-| [3](https://github.com/kurtcagle/jena-bridge-python/issues/3) | A task with unmeetable preconditions has no way to abstain; fixing #2 alone turns silent failure into silent noise | Design gap |
-| [4](https://github.com/kurtcagle/jena-bridge-python/issues/4) | Scheduler: duplicate provenance per firing, `lastFired` never populated, `triggerType` leaks blank-node labels | Medium — affects ODRL cap accuracy |
+| What | Severity |
+|---|---|
+| [#50](https://github.com/kurtcagle/holon-bridge-python/issues/50): the checks of the MCP transports on Linux are not recorded as done | Verification gap |
+| [#60](https://github.com/kurtcagle/holon-bridge-python/issues/60): a SHACL constraint that spans named graphs cannot be enforced, and a shapes graph containing one is refused | Missing feature |
+| Scheduler LLM proposals truncate mid-statement, quarantining as a misleading Turtle syntax error | Medium — misdiagnosable, not data-lossy |
+| A scheduled task with unmeetable preconditions has no way to abstain | Design gap |
+| Scheduler: duplicate provenance per firing, `lastFired` never populated, `triggerType` leaks blank-node labels | Medium — affects ODRL cap accuracy |
 
-`session-memory-delta-chloe-v2`, the one Active scheduled task in the
-instance these were found on, is suspended pending #2/#3.
+The three scheduler findings have no issue of their own here. "The scheduler, and
+the bug that shaped it" above has the detail.
 
 ## Next slices
 
 In the order that yields the most per unit of work:
 
-1. ~~Diagnose issue #1.~~ **Done (#12 + #14).** The write path being fully
-   trustworthy was the gate on everything below — in particular, rule-output
-   SHACL validation against the scratch graph, which that bug showed did not
-   always faithfully reach the target. That gate is now clear.
-2. A first real target, to test the hook contract against something that
-   pushes back. A Postgres subscriber on `pull` would exercise `upsert` and
-   `keyPredicate` properly, and the RDF-to-SQL mapping question you logged —
-   no standard direction, unlike R2RML the other way — is easier to answer
-   with one concrete target in hand than in the abstract.
-3. A live proposal, once issue #2 is fixed and #3 is resolved one way or
-   the other. The parsing and quarantine paths are well exercised now — by
-   a real, if unintended, two-day production failure — but the prompt
-   itself has never successfully met a model on this codebase.
-4. `routes/dataset_admin.py` — create and drop. Listing and switching
-   shipped and are tested live (see "Dataset listing" above); create/drop
-   were withheld deliberately, pending the authenticated `sub` claim the
-   OAuth layer already carries actually reaching route-level authorization.
-5. `sched:Subscription` over `StateTrigger`. The recursion guards it was
-   waiting on are in place now, including the per-pass cycle check, so this
-   is unblocked — but it wants the guards proven against a real subscription
-   before being trusted, and probably wants issues #2–#4 settled first
-   given they're in the same module.
-
-Registry writes (registering and deleting a query through the API) are
-deliberately not here: the registry is a DataBook artefact, so `push_turtle`
-into `urn:{dataset}:named-queries` plus `reload_named_queries` is the honest
-path until there is a reason for a dedicated write route.
-#
+1. A first real target, to test the projection hook contract against something
+   that pushes back. A Postgres subscriber on `pull` would exercise `upsert` and
+   `keyPredicate` properly, and the RDF-to-SQL mapping question — no standard
+   direction, unlike R2RML the other way — is easier to answer with one concrete
+   target in hand than in the abstract.
+2. The three scheduler findings, and then a live proposal. The parsing and
+   quarantine paths are well exercised by now, by a real if unintended two-day
+   production failure.
+3. `sched:Subscription`, over state triggers. The recursion guards it was waiting
+   on are in place, including the per-pass cycle check, but they want proving
+   against a real subscription before being trusted.
