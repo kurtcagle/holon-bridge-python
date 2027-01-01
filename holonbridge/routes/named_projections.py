@@ -67,6 +67,7 @@ from ..sparql_kind import classify, form
 from ..toolset import bind_persona_param, resolve_reachable
 from ..turtle import literal
 from .graphs import authorize_graph_read
+from .holon_scope import authorize_stored_query
 
 router = APIRouter(tags=["named-projections"])
 KIND = "named-projections"
@@ -206,11 +207,9 @@ async def run_named_projection(
         projection_id, conn, client, animus, personas, cache
     )
 
-    # Definer's-rights shape (see named_queries.py's own registration
-    # docstring): the wrapped query's own Toolset reachability was already
-    # checked once, at registration time. It is not re-checked here --
-    # reaching the projection is what run authorises, same as reaching a
-    # stored procedure authorises whatever it does internally.
+    # The wrapped query's own Toolset reachability was already checked once, at
+    # registration time, and is not re-checked here: reaching the projection is
+    # enough. Reading what the query reads is asked of this caller below.
     query_result = await cache.get(client, conn, kind=QUERY_KIND, loader=load_named_queries)
     wrapped = query_result.by_id(projection.named_query) or next(
         (q for q in query_result.queries if q.iri == projection.named_query), None
@@ -266,6 +265,7 @@ async def run_named_projection(
         # The definition was checked when it was registered; this graph is the caller's choice.
         await authorize_graph_read(body.graph, conn, client, animus)
     graph = body.graph or wrapped.target_graph
+    await authorize_stored_query(wrapped, bound.sparql, conn, client, animus, default_graph=graph)
 
     try:
         if form(bound.sparql) in {"CONSTRUCT", "DESCRIBE"}:

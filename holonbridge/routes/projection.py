@@ -18,8 +18,8 @@ like the other write routes (``/pipeline``, ``/named-query``):
   caller causes it to be read or sees the result: registering, running, and
   fetching a pending delivery's payload. A CONSTRUCT scope must pass
   ``authorize_query`` for the caller; a named-query scope must be reachable
-  from the caller's persona, exactly as for running that query. Admins bypass,
-  as everywhere in ``acl.py``.
+  from the caller's persona and pass the same check on what it reads, exactly as
+  for running that query. Admins bypass, as everywhere in ``acl.py``.
 * A webhook endpoint must pass the egress policy (``egress.py``) when it is
   registered, and again each time the bridge sends to it.
 
@@ -37,7 +37,8 @@ from ..acl import authorize_query, check_replace, check_write, is_admin
 from ..deps import AnimusDep, ClientDep, ConnDep, PersonasDep, SettingsDep
 from ..egress import EgressPolicy, EndpointRefused, check_endpoint
 from ..fuseki import FusekiError
-from ..named_queries import load_named_queries
+from ..named_queries import apply_query_params, load_named_queries
+from ..params import ParameterError, substitute_stand_ins
 from ..projection import (
     CHANGE_MODES,
     DELIVERY_MODES,
@@ -50,6 +51,8 @@ from ..projection import (
     scope_graph,
 )
 from ..toolset import resolve_reachable
+from ..trigger_authz import parameter_picks_graph
+from .holon_scope import authorize_stored_query
 
 router = APIRouter(prefix="/projection", tags=["projection"])
 
@@ -118,11 +121,17 @@ async def _gate(conn, client, animus, *, replace: bool = False) -> None:
         )
 
 
-async def _authorize_scope(hook: ProjectionHook, conn, client, animus, personas) -> None:
+async def _authorize_scope(
+    hook: ProjectionHook, conn, client, animus, personas, *, params=None, collecting: bool = False
+) -> None:
     """May this caller read what the hook's scope reads?
 
     The runner reads the scope as the bridge, so without this a caller who can
     operate hooks could read, through a hook, anything the bridge can.
+
+    ``params`` are the ones this run binds. ``collecting`` is for a slice that was
+    already computed: with what values is not recorded, so where they pick the graph
+    only an administrator may collect it.
     """
     person = _identified(animus)
     query_fn = _query_fn(client, conn)
@@ -170,6 +179,31 @@ async def _authorize_scope(hook: ProjectionHook, conn, client, animus, personas)
                 "from this caller's persona",
             },
         )
+    if collecting:
+        if parameter_picks_graph(named):
+            audit.annotate(reason="the slice's graph was picked by a parameter")
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error": "scope_not_readable",
+                    "message": f"named query {hook.named_query!r} takes its graph from a parameter, "
+                    "and which graph this delivery holds is not recorded; ask an administrator",
+                },
+            )
+        # The values don't change which graphs it reads, so stand-ins for them will do.
+        sparql = substitute_stand_ins(named.sparql, named.declared).sparql
+        await authorize_stored_query(named, sparql, conn, client, animus)
+        return
+    try:
+        bound = apply_query_params(named, params or {})
+    except ParameterError as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail={"error": "parameter_error", "id": hook.named_query, "message": str(exc)},
+        ) from exc
+    if bound.missing:
+        return  # it cannot run like this, so there is nothing to read; a run gives its values
+    await authorize_stored_query(named, bound.sparql, conn, client, animus)
 
 
 async def _hook(client, conn, hook_id: str) -> ProjectionHook:
@@ -316,7 +350,7 @@ async def run_hook(
 ) -> dict:
     await _gate(conn, client, animus)
     hook = await _hook(client, conn, hook_id)
-    await _authorize_scope(hook, conn, client, animus, personas)
+    await _authorize_scope(hook, conn, client, animus, personas, params=body.params)
     try:
         delivery, envelope = await ProjectionRunner(client).run(
             conn, hook, params=body.params, force=body.force
@@ -413,7 +447,7 @@ async def get_delivery(
             hooks = await store.hooks(conn)
             hook = next((h for h in hooks if h.id == delivery.hook_id), None)
             if hook is not None:
-                await _authorize_scope(hook, conn, client, animus, personas)
+                await _authorize_scope(hook, conn, client, animus, personas, collecting=True)
         envelope = await ProjectionRunner(client).envelope_for(
             conn, delivery, include_payload=include_payload
         )

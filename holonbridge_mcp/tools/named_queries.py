@@ -85,6 +85,11 @@ async def run_named_query(
     is one. See ``register_named_query``'s docstring for how that shapes
     what gets checked at registration versus at run time.
 
+    You need read access to every graph a query reads, as for ``sparql_select``,
+    and only an administrator can run one over ``GRAPH ?g``. An update that names
+    its graphs needs no access of your own; one whose graph a parameter picks
+    needs write access to it.
+
     ``holon`` (IRI or slug of a catalogued holon) finds the query in that
     holon's registry and runs a read against that holon alone -- its own graphs
     and the graphs it references -- so the query cannot see anything else

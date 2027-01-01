@@ -560,6 +560,23 @@ timezone-qualified values is indeterminate within ±14 hours, so a
 recent-window filter silently returns nothing while a distant one works.
 Guessing UTC on the caller's behalf would hide that; the error explains it.
 
+Write a placeholder on its own, never inside quotes: a value is rendered as a
+complete term, quotes included.
+
+### Running a stored query takes the access to do what it does
+
+A stored query runs as the bridge, so `run` asks what the caller may do. For a
+read, the caller needs read access to every graph the query reads, as if they
+had sent the same text to `/sparql/select`: its target graph counts, and so does
+a graph that a parameter supplies. Only an administrator can run one over graphs
+it does not name (`GRAPH ?g`). Named projections and projection hooks ask the
+same.
+
+An update is different, so that people can be given one without being given its
+graph. It was checked against whoever registered it, and reaching it is enough.
+That holds only where its definition says which graphs it touches. Where a
+parameter picks one, the caller needs write access to that graph.
+
 ### The comment stripper is a scanner, not a regex
 
 Classifying a query means finding the first keyword past the prologue, which

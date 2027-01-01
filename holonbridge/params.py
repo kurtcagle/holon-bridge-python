@@ -18,6 +18,10 @@ and :func:`shacl_shape_for_query`'s module comment below for why this
 extension point exists. :func:`render_term` checks them when a ``param`` is
 passed, additively -- after, never instead of, the existing datatype/lexical
 checks every parameter has always gone through.
+
+CHANGED 2026-12-31: a term is complete only where the query puts it on its own. For a
+placeholder inside a quoted string (``'{{name}}'``) :func:`substitute_params` now escapes the
+term for that string.
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
+
+from .sparql_kind import end_of_string, is_iri_start
 
 XSD = "http://www.w3.org/2001/XMLSchema#"
 
@@ -259,6 +265,47 @@ def _check_declared_constraints(value: Any, param: "Parameter") -> None:
 # --- hb: placeholder substitution ---------------------------------------------
 
 
+def _enclosing_quotes(sparql: str) -> dict[int, str]:
+    """For each ``{{name}}`` that stands inside a string, its position and the string's
+    quote character. One that stands on its own, as it should, is not in the answer."""
+    found: dict[int, str] = {}
+    i = 0
+    while i < len(sparql):
+        ch = sparql[i]
+        if ch == "#":
+            # Jena ends a comment at a carriage return too.
+            ends = [end for end in (sparql.find("\n", i), sparql.find("\r", i)) if end != -1]
+            i = min(ends, default=len(sparql))
+        elif ch == "<" and is_iri_start(sparql, i):
+            i = sparql.index(">", i) + 1
+        elif ch in "\"'":
+            delimiter = ch * 3 if sparql.startswith(ch * 3, i) else ch
+            end = end_of_string(sparql, i + len(delimiter), delimiter)
+            found.update((m.start(), ch) for m in _PLACEHOLDER.finditer(sparql, i, end))
+            i = end
+        else:
+            i += 2 if ch == "\\" else 1  # a quote may be escaped in a prefixed name too
+    return found
+
+
+def _inside_string(name: str, term: str, quote: str) -> str:
+    """``term`` for a placeholder that stands inside a string, so that it stays inside it.
+
+    A value is rendered as a whole term, so a placeholder belongs outside quotes. Some stored
+    updates write ``'{{name}}'`` all the same, and take the inner quotes off again with REPLACE,
+    so a ``'`` in the value has to be escaped there. Inside ``"`` no string value can work."""
+    if quote == "'":
+        # There ``'`` is what needs the escape, and rdflib takes none for ``"``.
+        swap = {"'": "\\'", '\\"': '"'}
+        return re.sub(r"\\.|'", lambda m: swap.get(m[0], m[0]), term)
+    if quote in term:
+        raise ParameterError(
+            f"{name}: the query puts {{{{{name}}}}} inside quotes. A value is rendered as a "
+            "complete term, so write the placeholder bare"
+        )
+    return term
+
+
 @dataclass
 class Substitution:
     sparql: str
@@ -281,6 +328,7 @@ def substitute_params(
     declared = declared or {}
     substituted: list[str] = []
     missing: list[str] = []
+    enclosing = _enclosing_quotes(sparql)
 
     def replace(match: re.Match[str]) -> str:
         name = match.group(1)
@@ -296,6 +344,8 @@ def substitute_params(
 
         datatype = param.datatype if param else None
         term = render_term(value, datatype, param=param)
+        if match.start() in enclosing:
+            term = _inside_string(name, term, enclosing[match.start()])
         substituted.append(name)
         return term
 
