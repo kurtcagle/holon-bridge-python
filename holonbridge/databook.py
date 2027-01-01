@@ -23,6 +23,7 @@ from databook import blocks as _lines
 from databook.document import BlockSegment, DataBookParseError, ProseSegment
 from databook.document import DataBook as Document
 from databook.document import parse as _parse
+from databook.header import ProfileCopy, document_copies
 
 #: The languages ingestion can land.
 DATA_LANGUAGES = ("turtle", "turtle12", "json-ld")
@@ -52,6 +53,13 @@ class DataBook:
     blocks: list[Block] = field(default_factory=list)
     #: What was unusual about the text, for the caller to pass on.
     warnings: list[str] = field(default_factory=list)
+    #: The frontmatter with a date as the text that was written, which is how the library's
+    #: header fields take it.
+    header: dict[str, Any] = field(default_factory=dict)
+    #: The text of its own ``shacl`` blocks, which can name header fields of its own.
+    own_shapes: list[str] = field(default_factory=list)
+    #: The copies it holds of profiles' shapes.
+    profile_copies: list[ProfileCopy] = field(default_factory=list)
 
     def render(self) -> str:
         """The document as text, with the prose first and the blocks after it."""
@@ -153,6 +161,9 @@ class DataBook:
                 if document.older_forms
                 else []
             ),
+            header=document.header,
+            own_shapes=document.live_shapes,
+            profile_copies=document_copies(document.blocks),
         )
 
 

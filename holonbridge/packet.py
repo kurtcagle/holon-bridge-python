@@ -34,6 +34,13 @@ shared it, a header could declare a node of type ``hb:Packet`` with status
 ingest -- the payload has already landed -- it is recorded on the packet
 (``hb:headerLift``).
 
+CHANGED 2026-12-31: the same graph also gets the header's standard fields (title,
+version, the process stamp and so on), with the predicates that ``databook push``
+gives them, and fields that a profile or the DataBook's own shapes name. The lift
+alone left them out unless the context happened to map them. Nothing that the lift
+gives is changed or taken away, and a header without a ``@context`` still gets no
+graph. See :func:`standard_fields`.
+
 **Duplicates.** A packet whose declared id and payload hash match an earlier,
 non-duplicate packet is recorded with status ``Duplicate`` and is not
 dispatched. Re-sending the same document therefore does not re-run its handler.
@@ -64,8 +71,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+import pyoxigraph as ox
+from databook.header import fields_of
+from rdflib import Graph, URIRef
+
 from . import audit
 from .conn import Conn
+from .databook import DataBook
 from .fuseki import FusekiClient
 from .messages import HB, XSD_DATETIME, XSD_INTEGER
 from .touched import turtle_predicates
@@ -110,6 +122,8 @@ class Packet:
     header_lift: str = "none"
     turtle: str = field(default="", repr=False)
     header_turtle: str | None = field(default=None, repr=False)
+    #: What to tell the sender about the header's fields.
+    warnings: list[str] = field(default_factory=list, repr=False)
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -190,6 +204,60 @@ def lift_header(frontmatter: Mapping[str, Any]) -> tuple[str | None, str]:
         return from_json_ld_local(text), "lifted"
     except (TurtleSyntaxError, TypeError, ValueError) as exc:
         return None, f"not lifted: {exc}"
+
+
+def standard_fields(book: DataBook, lifted: str) -> tuple[str, list[str]]:
+    """The header's fields that shapes give a predicate, as N-Triples to put beside ``lifted``.
+
+    The core header shapes come first, then those of the profiles it declares, then its
+    own, as for ``databook push``. A profile is never fetched. A field that the lift has
+    under the same predicate is left to the lift, so that no value is there twice in two
+    forms. Returns the triples and what to warn about. Never raises for a bad header.
+    """
+    warnings: list[str] = []
+    header, subject = book.header, str(book.header.get("id") or "")
+    if not _SAFE_IRI.match(subject):
+        return "", ["W_HEADER_NO_ID: the header has no id that is an absolute IRI, so its standard fields were not recorded"]
+    try:
+        fields = fields_of(
+            header, book.own_shapes, copies=book.profile_copies, fetch=None, warn=warnings.append
+        )
+        used = set(Graph().parse(data=lifted, format="turtle").predicates())
+        for item in fields.fields:
+            name = item.key.replace("[]", "")
+            if name == "type" or name not in header or URIRef(item.path or "") not in used:
+                continue
+            if URIRef(item.path) in _own_predicates(header, name):
+                header = {key: value for key, value in header.items() if key != name}
+        facts, _ = fields.describe(header, subject)
+    except (AttributeError, RecursionError, SyntaxError, TypeError, ValueError) as exc:
+        return "", [*warnings, f"W_HEADER_FIELDS: the header's standard fields were not recorded: {exc}"]
+
+    triples = []
+    for fact in facts:
+        try:
+            if not fact.iri:
+                value = ox.Literal(fact.value, datatype=ox.NamedNode(fact.datatype) if fact.datatype else None)
+            elif _SAFE_IRI.match(fact.value):
+                value = ox.NamedNode(fact.value)
+            else:
+                raise ValueError("not an absolute IRI")
+            triples.append(ox.Triple(ox.NamedNode(fact.subject), ox.NamedNode(fact.predicate), value))
+        except ValueError:
+            warnings.append(
+                f"W_HEADER_NOT_AN_IRI: the header field {fact.key} takes an IRI, and "
+                f"'{fact.value}' is not one, so it was not recorded"
+            )
+    return ox.serialize(triples, format=ox.RdfFormat.N_TRIPLES).decode(), warnings
+
+
+def _own_predicates(header: Mapping[str, Any], name: str) -> set:
+    """The predicates that the header's context gives the field ``name`` itself."""
+    alone = {"@context": header["@context"], "id": header["id"], name: header[name]}
+    turtle, _ = lift_header(alone)
+    graph = Graph().parse(data=turtle or "", format="turtle")
+    inner = set(graph.objects())
+    return {p for s, p in graph.subject_predicates() if s not in inner}
 
 
 # --- building the receipt -----------------------------------------------------
@@ -278,7 +346,7 @@ async def record_packet(
     *,
     client: FusekiClient,
     conn: Conn,
-    frontmatter: Mapping[str, Any],
+    book: DataBook,
     payload: str,
     payload_graph: str,
     packet_id: str,
@@ -294,7 +362,7 @@ async def record_packet(
     written. Failures while *evaluating* triggers never escape: the post-write
     hook logs and swallows them, as it does for every other write.
     """
-    claims = read_claims(frontmatter)
+    claims = read_claims(book.frontmatter)
     digest, size = audit.payload_digest(payload)
     received_at = _now()
 
@@ -304,7 +372,11 @@ async def record_packet(
         else RECEIVED
     )
 
-    header_turtle, header_lift = lift_header(frontmatter)
+    header_turtle, header_lift = lift_header(book.frontmatter)
+    warnings: list[str] = []
+    if header_turtle:
+        standard, warnings = standard_fields(book, header_turtle)
+        header_turtle = f"{header_turtle}\n{standard}"
     header_graph = header_graph_iri(conn, packet_id) if header_turtle else None
 
     envelope = build_envelope(
@@ -344,6 +416,7 @@ async def record_packet(
         header_lift=header_lift,
         turtle=envelope,
         header_turtle=header_turtle,
+        warnings=warnings,
     )
 
     if status == RECEIVED:
