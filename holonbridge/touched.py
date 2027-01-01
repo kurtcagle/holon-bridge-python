@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import re
 
+import pyoxigraph as ox
 from rdflib import Graph, URIRef, Variable
 
 from .sparql_text import plain_iri
 from .turtle import looks_like_rdf12
 
-__all__ = ["turtle_graph", "turtle_predicates", "turtle_subjects", "update_predicates", "update_subjects", "update_unreadable"]
+__all__ = ["triple_count", "turtle_graph", "turtle_predicates", "turtle_subjects", "update_predicates", "update_subjects", "update_unreadable"]
 
 
 def turtle_graph(turtle: str) -> Graph | None:
@@ -44,6 +45,15 @@ def turtle_graph(turtle: str) -> Graph | None:
     if not all(plain_iri(str(term)) for term in named if isinstance(term, URIRef)):
         return None
     return graph
+
+
+def triple_count(turtle: str) -> int | None:
+    """How many distinct triples ``turtle`` says, RDF 1.2 included, or ``None`` if it can't be read."""
+    try:
+        return len(set(ox.parse(turtle, format=ox.RdfFormat.TURTLE, base_iri="urn:x-base:", lenient=True)))
+    except (SyntaxError, ValueError):
+        graph = turtle_graph(turtle)
+        return None if graph is None else len(graph)
 
 
 def turtle_predicates(turtle: str) -> frozenset[str] | None:

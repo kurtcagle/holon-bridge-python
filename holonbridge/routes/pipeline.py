@@ -67,6 +67,11 @@ trigger can dispatch on it. See `holonbridge/packet.py` and
 `docs/architecture/packet-ingestion.databook.md`. A raw `turtle` payload or a
 `source_graph` has no header and so no packet. Nothing else about `/ingest`
 changes: same ACL, same SHACL gate, same write lock, same optional `pipeline`.
+
+CHANGED 2026-12-31: the answer says what landed. The ingest stage has the number
+of triples in the payload (it was always 0), the answer has `validated` and
+`validation` as `/graph/push` does, and `warnings` names the RDF blocks of a
+DataBook that were not landed, since only the first one is.
 """
 
 from __future__ import annotations
@@ -104,6 +109,7 @@ from ..pipeline import (
     topological_order,
 )
 from ..toolset import resolve_reachable
+from ..touched import triple_count
 from ..triggers import propose_pipeline_candidate
 from ..turtle import literal
 from .graphs import authorize_graph_read
@@ -555,14 +561,23 @@ def _extract_databook(text: str, graph_iri: str | None) -> tuple[str, str | None
     whatever default the document happened to be authored with.
     """
     db = DataBook.parse(text)
-    turtle = db.primary_graph_block().body
-    return turtle, graph_iri or db.named_graph, db
+    block = db.primary_graph_block()
+    left_out = db.left_out(block)
+    if left_out:
+        db.warnings.append(left_out)
+    return block.body, graph_iri or db.named_graph, db
 
 
 def _with_receipt(
-    payload: dict[str, Any], packet: Packet | None, databook: DataBook | None
+    payload: dict[str, Any],
+    written: dict[str, Any],
+    packet: Packet | None,
+    databook: DataBook | None,
 ) -> dict[str, Any]:
-    """Add the packet receipt and the reader's warnings to an ingest response, when there are any."""
+    """Add what the SHACL gate found to an ingest response, and the packet receipt and the
+    warnings when there are any."""
+    payload["validated"] = written["validated"]
+    payload["validation"] = written["validation"]
     if packet is not None:
         payload["packet"] = packet.as_dict()
     if databook is not None and databook.warnings:
@@ -714,7 +729,7 @@ async def ingest(
         message.target_graph = graph_iri
 
         try:
-            await write_turtle_to_graph(
+            written = await write_turtle_to_graph(
                 turtle=turtle,
                 graph_iri=graph_iri,
                 mode=body.mode,
@@ -743,7 +758,16 @@ async def ingest(
             raise HTTPException(exc.status_code, detail=detail) from exc
 
         landing.status = "Completed"
-        landing.detail = f"{body.mode} into <{graph_iri}>"
+        # What the payload says, not how much the graph grew: merging the same
+        # triples a second time writes them all and adds none.
+        landing.triples_written = triple_count(turtle) or 0
+        found = written["validation"] or {}
+        checked = (
+            f"no new violations, {found.get('warnings', 0)} warning(s)"
+            if written["validated"]
+            else "not checked against shapes"
+        )
+        landing.detail = f"{body.mode} into <{graph_iri}>, {checked}"
 
         if databook is not None:
             # The payload is in. Record the receipt now, so a handler that
@@ -791,7 +815,7 @@ async def ingest(
     if not body.pipeline:
         mark_completed(message)
         await store.save(conn, message)
-        return _with_receipt(message.as_dict(), packet, databook)
+        return _with_receipt(message.as_dict(), written, packet, databook)
 
     manifest = await load_manifest(client, conn, body.pipeline)
     # As for /pipeline-run: one this caller's persona cannot reach reads as unknown.
@@ -811,13 +835,14 @@ async def ingest(
 
     if body.wait:
         await _execute(conn, client, manifest, message, body.params, True, animus.person)
-        return _with_receipt(message.as_dict(), packet, databook)
+        return _with_receipt(message.as_dict(), written, packet, databook)
 
     _spawn(
         request, _execute(conn, client, manifest, message, body.params, True, animus.person)
     )
     return _with_receipt(
         {"messageId": message.id, "status": message.status, "pipeline": body.pipeline},
+        written,
         packet,
         databook,
     )

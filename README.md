@@ -231,6 +231,8 @@ behind the DataBook CLIs. `constraints.txt` says which version the server gets.
 
 - A block marked `mode=printed`, `hidden` or `reference` is there to be read. It
   never lands.
+- `/ingest` lands that one block and no other. When the DataBook has more RDF
+  (`turtle`, `turtle12`, `json-ld`, `trig` or `shacl`), `warnings` names those blocks.
 - Older forms are read in full: ids inside the fence, and a header in a
   `<script>` element. The answer then has `warnings` that name them.
 - A fence that is never closed, or one id on two blocks, is a warning here.
@@ -722,6 +724,11 @@ Ingest and pipeline runs return a message id immediately and the caller polls
 `hb:Message` records are written to `urn:{dataset}:messages` rather than kept
 in memory. A restart mid-run leaves a message stuck in `Running`, which is
 honest — better than a status that vanishes with the process.
+
+The answer of `/ingest` also says what landed: the ingest stage has the number of
+triples in the payload (`triplesWritten`), and `validated` and `validation` say what
+the SHACL gate found, as they do for `/graph/push`. The count is of the payload, so
+it's the same when a graph already held some of it.
 
 Two Python-specific hazards are handled explicitly:
 
